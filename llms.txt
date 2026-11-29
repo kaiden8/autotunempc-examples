@@ -10,7 +10,9 @@ Free: POST /v1/validate, POST /v1/export, POST /v1/sysid. No API key.
 Export targets: casadi_python (default), ros2_node, acados_python. The ICR plant is kinematic only.
 Sysid body: {"samples": [{"t", "u", "y"}, ...]}. Returns A, B, dt, and fit_error.
 Paid: POST /v1/solve $0.02, POST /v1/autotune $1.50, POST /v1/templates/autotune $2.00
-Pack: $29 for 1000 solves and 4 autotunes. A template autotune spends 2 autotune credits.
+Pack: $15 one-time (Early Hardware Builder Pack) for 250 solves and 10 autotunes.
+ROS 2 sample package (Apache-2.0): ros2/autotunempc_sample/
+Interactive sandbox: https://autotunempc.com/try
 Human door: X-API-Key. Agent door: HTTP 402 plus PAYMENT-SIGNATURE.
 
 Scripts:

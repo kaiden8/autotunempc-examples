@@ -1,14 +1,28 @@
 # AutoTuneMPC examples
 
+Interactive browser sandbox: https://autotunempc.com/try
+
+Site: https://autotunempc.com
+Skill: https://autotunempc.com/SKILL.md
+
 ```bash
 claude mcp add --transport http autotunempc https://api.autotunempc.com/mcp
 ```
 
-Skill: https://autotunempc.com/SKILL.md
+## ROS 2 sample package (Apache-2.0)
 
-Site: https://autotunempc.com
+`ros2/autotunempc_sample/` is a complete, buildable ROS 2 Humble/Jazzy unicycle MPC package with vendored planner, Nav2 launch bridge, `odom` watchdog, and smoke tests.
 
-## Run in 30 seconds
+```bash
+mkdir -p ~/ros2_ws/src
+git clone https://github.com/kaiden8/autotunempc-examples.git ~/ros2_ws/src/autotunempc-examples
+cd ~/ros2_ws
+colcon build --packages-select autotunempc_sample
+source install/setup.bash
+python3 -m pytest -q src/autotunempc-examples/ros2/autotunempc_sample/test/test_smoke.py
+```
+
+## Python API quickstart (30 seconds)
 
 ```bash
 python3 validate.py
@@ -26,14 +40,12 @@ python3 root_zone_irrigation.py
 
 `sysid_example.py` sends `{"samples": [{"t", "u", "y"}, ...]}` and returns `A`, `B`, `dt`, and `fit_error`.
 
-## Prices
+## Pricing
 
-The $29 pack is 1000 solves and 4 autotunes. A template autotune spends 2 of those autotune credits.
+* **Early Hardware Builder Pack ($15 one-time):** 250 solves + 10 autotunes (no subscription). Get a key at https://autotunempc.com/try.
+* **x402 pay-per-call:** solve `$0.02`, autotune `$1.50`, template autotune `$2.00`.
 
-x402 prices are solve $0.02, autotune $1.50, and template autotune $2.00.
-
-`X-API-Key` is the human door. A 402 plus `PAYMENT-SIGNATURE` is the agent door.
+`X-API-Key` is the human door. A `402` plus `PAYMENT-SIGNATURE` is the agent door.
 
 API: https://api.autotunempc.com
-
 MCP: https://api.autotunempc.com/mcp
