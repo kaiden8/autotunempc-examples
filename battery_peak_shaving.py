@@ -4,6 +4,6 @@ from client import post
 
 post(
     "/v1/templates/autotune",
-    {"name": "battery_peak_shaving", "max_trials": 2},
+    {"name": "battery_peak_shaving", "max_trials": 12},
     authenticated=True,
 )

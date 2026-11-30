@@ -1,4 +1,4 @@
-"""Free POST /v1/export. No API key.
+"""POST /v1/export (casadi_python and acados_python are free; ros2_node requires AUTOTUNE_API_KEY).
 
 Kinematic ICR skid-steer. Lateral velocity is slip times yaw rate.
 This is not a dynamic rover model. It ignores dynamic slip.
@@ -54,7 +54,7 @@ def main() -> None:
     parser.add_argument("--target", choices=TARGETS, default="casadi_python")
     parser.add_argument("--out", default=".", help="Directory or .py path for the downloaded file.")
     args = parser.parse_args()
-    status, raw = call("/v1/export", payload(args.target), authenticated=False)
+    status, raw = call("/v1/export", payload(args.target), authenticated=(args.target == "ros2_node"))
     if status >= 400:
         print(status, file=sys.stderr)
         print(raw, file=sys.stderr)

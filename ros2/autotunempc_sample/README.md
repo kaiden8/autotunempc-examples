@@ -1,58 +1,48 @@
-# Untuned unicycle sample
-
-This package is an untuned reference sample of the unicycle controller. The ROS package name is `autotunempc_sample`.
-`colcon build --packages-select autotunempc_sample` builds it on ROS 2 Humble, Jazzy, or Rolling.
-From this directory, `pytest test/test_smoke.py` runs the smoke test (the same file also runs as `python test/test_smoke.py`).
-
-## Using With Nav2
-
-`ros2 launch autotunempc_sample nav2_bridge.launch.py` subscribes to `/local_costmap/costmap` and publishes `/cmd_vel_nav`.
-`enable_stamped_cmd_vel` stays false for Humble and Jazzy Twist. Set it true for TwistStamped.
-`use_sim_time:=true` keeps the odometry watchdog on the simulation clock.
-
-Tuned weights, multi-circle, USV, Ackermann, and quadcopter exports, SysID, and C codegen come from https://autotunempc.com.
-
 # autotunempc_sample
 
-Offline-tuned IPOPT controller for ROS 2 Humble. Jazzy and Kilted can switch the velocity message in `config/mpc_params.yaml`. Not a hardware safety loop.
+Untuned Apache-2.0 reference ROS 2 package for a unicycle NMPC controller. Verified on ROS 2 Humble and Jazzy (and compatible with Rolling). Offline-tuned export architecture; not a hardware safety loop.
+
+## Build & Verify
 
 ```bash
 source /opt/ros/humble/setup.bash
 colcon build --packages-select autotunempc_sample
 source install/setup.bash
+python3 -m pytest -q test/test_smoke.py
+```
+
+`colcon build` also runs `scripts/compile_codegen.sh` (`gcc -O3 -shared -fPIC`, no acados CMake toolchain required). The offline smoke test runs 15 checks with no ROS graph required.
+
+## Launch
+
+Standard two-node launch (IPOPT default):
+
+```bash
 ros2 launch autotunempc_sample mpc_controller.launch.py
 ```
 
-The launch file starts two nodes. `planner_node` replans at 4 Hz (2 to 5 Hz via `replan_period_s`) from `/odom`, `/goal_pose`, and an optional `/obstacles` PoseArray or costmap. It publishes `/mpc/planned_path`. `mpc_node` is the fast controller. It tracks that path, publishes `/mpc/horizon` and `/cmd_vel`, and publishes hover thrust or zero velocity when `/mpc/plan_ok` is false or `/odom` goes stale. A replan runs in the planner process, so it does not block the control timer.
-
-`colcon build` also runs `scripts/compile_codegen.sh` (`gcc -O3 -shared -fPIC`, no acados CMake). Launch the compiled real-time loop with:
+Compiled real-time SQP-RTI loop (20–50 Hz):
 
 ```bash
 ros2 launch autotunempc_sample mpc_controller.launch.py solver_backend:=sqp_rti codegen:=true control_rate_hz:=20
 ```
 
-`solver_backend:=ipopt codegen:=true` keeps the IPOPT node and loads the compiled oracle. `control_rate_hz:=50` is the fast end of the same timer. The default launch is still IPOPT.
-
-Offline smoke test, with no ROS graph:
-
-```bash
-python3 -m pytest test/test_smoke.py
-```
-
-`enable_stamped_cmd_vel` defaults to false. The node advertises one `/cmd_vel` publisher: `geometry_msgs/msg/Twist` when false, `geometry_msgs/msg/TwistStamped` when true. Stamped messages use the node clock and `cmd_vel_frame_id` (default `base_link`).
-
-`actuator_delay_steps` in `config/mpc_params.yaml` is the number of commands already in flight. 0 leaves the solve unchanged. The node clears that FIFO on startup, when `/odom` goes stale, and when the safe stop publishes zero velocity.
+* `planner_node` replans at 2–5 Hz (`replan_period_s`) from `/odom`, `/goal_pose`, and `/obstacles` (or a Nav2 costmap) and publishes `/mpc/planned_path`, `/mpc/corridors`, and `/mpc/plan_ok`.
+* `mpc_node` tracks the planned path in a separate process, publishes `/mpc/horizon` and `/cmd_vel`, and commands a safe stop when `/mpc/plan_ok` is false or `/odom` exceeds `odom_timeout_s`.
 
 ## Using With Nav2
-
-The controller is a Nav2-shaped local planner, not a replacement for the whole Nav2 stack. Humble and Jazzy keep `enable_stamped_cmd_vel: false` and publish `geometry_msgs/msg/Twist`. Set it true, in `config/mpc_params.yaml`, to publish `geometry_msgs/msg/TwistStamped` with `header.stamp` from the node clock and `header.frame_id` from `base_frame` (default `base_link`). Rolling can use the stamped message.
-
-`global_frame` is `map`, `odom_frame` is `odom`, and `transform_tolerance` is `0.2` seconds. When `/goal_pose` or `/local_costmap/costmap` arrives in another frame, the planner asks `tf2_ros` for the planar transform into `odom`. If TF is not installed, or the lookup fails, the message is used in the frame it arrived in. OccupancyGrid cells `>= 100` are lethal.
-
-`use_sim_time` is a launch argument and a node parameter. The `/odom` watchdog reads the node clock, so Gazebo and rosbag playback do not age out on wall time. Remap the command with `cmd_vel_topic` (default `/cmd_vel`). The Nav2 bridge publishes `/cmd_vel_nav` for `nav2_collision_monitor` or `twist_mux`.
 
 ```bash
 ros2 launch autotunempc_sample nav2_bridge.launch.py use_sim_time:=true
 ```
 
-Edit `autotunempc_sample/hooks.py` to change the outgoing message (`map_control_to_msg`), the obstacle list (`ingest_custom_obstacles`), or to force a stop (`pre_command_safety_check`). Speed limits, `observer_gain`, and `odom_timeout_s` also update from `ros2 param set` without rebuilding the compiled oracle. The generated solver stays in `mpc_node.py`. Weights and frames stay in `config/mpc_params.yaml`.
+* Subscribes to `/local_costmap/costmap` (cells `>= 100` treated as lethal) and publishes `/cmd_vel_nav` for `nav2_collision_monitor` or `twist_mux`.
+* `enable_stamped_cmd_vel` defaults to `false` (`Twist`). Set it to `true` in `config/mpc_params.yaml` for `TwistStamped` on `cmd_vel_frame_id` (`base_link`).
+* `global_frame` (`map`), `odom_frame` (`odom`), and `transform_tolerance` (`0.2 s`) transform `/goal_pose` and costmaps via `tf2_ros` when available.
+* `use_sim_time:=true` keeps the `/odom` watchdog on the simulation clock.
+
+## Customization
+
+Edit `autotunempc_sample/hooks.py` to customize outgoing messages (`map_control_to_msg`), inject obstacles (`ingest_custom_obstacles`), or enforce custom e-stops (`pre_command_safety_check`). Adjust weights, frames, and `actuator_delay_steps` (0–5) in `config/mpc_params.yaml`.
+
+Tuned weights, multi-circle footprints (ICR skid-steer, Ackermann, USV, 3D quadrotor), CSV SysID, and C99/ROS 2 package exports are available at https://autotunempc.com/try.

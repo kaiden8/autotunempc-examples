@@ -4,7 +4,7 @@
   <name>autotunempc_sample</name>
   <version>0.1.0</version>
   <description>Untuned AutoTuneMPC unicycle sample for ROS 2 Humble, Jazzy, and Rolling.</description>
-  <maintainer email="kaidenfield898@gmail.com">AutoTuneMPC</maintainer>
+  <maintainer email="support@autotunempc.com">AutoTuneMPC</maintainer>
   <license>Apache-2.0</license>
   <buildtool_depend>ament_python</buildtool_depend>
   <exec_depend>rclpy</exec_depend>
