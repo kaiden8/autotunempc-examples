@@ -3,32 +3,33 @@ services:
     image: python:3.12-slim
     working_dir: /work
     volumes:
-      - .:/work
+    - .:/work
     environment:
-      - AUTOTUNE_API_KEY=${AUTOTUNE_API_KEY:-}
-    command: >
-      bash -c "
-        python3 validate.py &&
-        python3 sysid_example.py &&
-        python3 export_controller.py --target casadi_python --out /tmp/mpc_out &&
-        pip install --root-user-action=ignore -q casadi numpy &&
-        python3 /tmp/mpc_out/mpc_controller.py
-      "
+    - AUTOTUNE_API_KEY=${AUTOTUNE_API_KEY:-}
+    command: "bash -c \"\n  python3 validate.py &&\n  python3 sysid_example.py &&\n\
+      \  python3 export_controller.py --target casadi_python --out /tmp/mpc_out &&\n\
+      \  pip install --root-user-action=ignore -q casadi numpy &&\n  python3 /tmp/mpc_out/mpc_controller.py\n\
+      \"\n"
   ros2-humble:
-    image: osrf/ros:humble-desktop
-    working_dir: /ws
+    build:
+      context: .
+      dockerfile: ros2/Dockerfile
+    image: autotunempc-ros2:humble
+    command: "bash -ec \"\n  python3 -m pytest -q src/autotunempc_sample/test/test_smoke.py\n\
+      \  python3 /ws/sim/fake_sim.py &\n  SIM_PID=$$!\n  ros2 launch autotunempc_sample\
+      \ mpc_controller.launch.py rviz:=false &\n  LAUNCH_PID=$$!\n  sleep 4\n  set\
+      \ +e\n  python3 /ws/sim/verify_controller.py\n  STATUS=$$?\n  kill $$LAUNCH_PID\
+      \ $$SIM_PID 2>/dev/null || true\n  exit $$STATUS\n\""
+  ros2-rviz:
+    build:
+      context: .
+      dockerfile: ros2/Dockerfile
+    image: autotunempc-ros2:humble
+    network_mode: host
+    environment:
+    - DISPLAY=${DISPLAY:-:0}
+    - QT_X11_NO_MITSHM=1
     volumes:
-      - ./ros2/autotunempc_sample:/src_ro:ro
-    command: >
-      bash -c "
-        mkdir -p /ws/src && cp -r /src_ro /ws/src/autotunempc_sample &&
-        python3 -m pip --version >/dev/null 2>&1 || (
-          curl -fsSL https://bootstrap.pypa.io/get-pip.py -o /tmp/get-pip.py &&
-          python3 /tmp/get-pip.py -q --root-user-action=ignore
-        ) &&
-        python3 -m pip install --no-cache-dir --root-user-action=ignore -q pytest numpy scipy casadi &&
-        source /opt/ros/humble/setup.bash &&
-        colcon build --packages-select autotunempc_sample &&
-        source install/setup.bash &&
-        python3 -m pytest -q src/autotunempc_sample/test/test_smoke.py
-      "
+    - /tmp/.X11-unix:/tmp/.X11-unix:rw
+    command: "bash -c \"\n  python3 /ws/sim/fake_sim.py &\n  exec ros2 launch autotunempc_sample\
+      \ mpc_controller.launch.py rviz:=true\n\"\n"

@@ -1,7 +1,9 @@
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
-from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
+from launch.conditions import IfCondition
+from launch.substitutions import Command, LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
 
 
@@ -10,6 +12,16 @@ def generate_launch_description():
         FindPackageShare("autotunempc_sample"),
         "config",
         "mpc_params.yaml",
+    ])
+    rviz_config = PathJoinSubstitution([
+        FindPackageShare("autotunempc_sample"),
+        "rviz",
+        "mpc_controller.rviz",
+    ])
+    urdf_file = PathJoinSubstitution([
+        FindPackageShare("autotunempc_sample"),
+        "urdf",
+        "robot.urdf",
     ])
     solver_backend = LaunchConfiguration("solver_backend")
     codegen = LaunchConfiguration("codegen")
@@ -22,6 +34,8 @@ def generate_launch_description():
     d_hat_lpf_cutoff_hz = LaunchConfiguration("d_hat_lpf_cutoff_hz")
     d_hat_lpf_alpha = LaunchConfiguration("d_hat_lpf_alpha")
     d_hat_max = LaunchConfiguration("d_hat_max")
+    rviz = LaunchConfiguration("rviz")
+    publish_robot_description = LaunchConfiguration("publish_robot_description")
     sim_params = {"use_sim_time": use_sim_time}
     return LaunchDescription([
         DeclareLaunchArgument("solver_backend", default_value="ipopt"),
@@ -35,6 +49,8 @@ def generate_launch_description():
         DeclareLaunchArgument("d_hat_lpf_cutoff_hz", default_value="1.0"),
         DeclareLaunchArgument("d_hat_lpf_alpha", default_value="0.0"),
         DeclareLaunchArgument("d_hat_max", default_value="0.0"),
+        DeclareLaunchArgument("rviz", default_value="false"),
+        DeclareLaunchArgument("publish_robot_description", default_value=rviz),
         Node(
             package="autotunempc_sample",
             executable="planner_node",
@@ -58,6 +74,25 @@ def generate_launch_description():
                 "d_hat_lpf_alpha": d_hat_lpf_alpha,
                 "d_hat_max": d_hat_max,
             }],
+            output="screen",
+        ),
+        Node(
+            package="robot_state_publisher",
+            executable="robot_state_publisher",
+            name="robot_state_publisher",
+            parameters=[sim_params, {
+                "robot_description": ParameterValue(Command(["cat ", urdf_file]), value_type=str),
+            }],
+            condition=IfCondition(publish_robot_description),
+            output="screen",
+        ),
+        Node(
+            package="rviz2",
+            executable="rviz2",
+            name="rviz2",
+            arguments=["-d", rviz_config],
+            parameters=[sim_params],
+            condition=IfCondition(rviz),
             output="screen",
         ),
     ])

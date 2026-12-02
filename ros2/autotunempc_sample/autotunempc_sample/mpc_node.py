@@ -1538,13 +1538,14 @@ def _yaw_from_quaternion(quat):
 
 
 def _pose_into(state, reference, pose):
+    updated = np.array(reference, dtype=float, copy=True)
     if NX >= 1:
-        reference[0] = float(pose.position.x)
+        updated[0] = float(pose.position.x)
     if NX >= 2:
-        reference[1] = float(pose.position.y)
+        updated[1] = float(pose.position.y)
     if NX >= 3:
-        reference[2] = _yaw_from_quaternion(pose.orientation)
-    return unwrap_reference(state, reference)
+        updated[2] = _yaw_from_quaternion(pose.orientation)
+    return unwrap_reference(state, updated)
 
 
 def main():
@@ -1822,9 +1823,18 @@ def main():
         def _on_goal(self, msg):
             self._x_ref = self._goal_reference(msg.pose)
 
+        def _terminal_reference(self):
+            if not self._path_poses:
+                return unwrap_reference(self._x, self._x_ref)
+            end_ref = self._goal_reference(self._path_poses[-1].pose)
+            width = 3 if (HOVER_SAFE and NX >= 3) else min(2, NX)
+            if float(np.linalg.norm(self._x_ref[:width] - end_ref[:width])) <= 0.6:
+                return unwrap_reference(self._x, self._x_ref)
+            return end_ref
+
         def _reference_along_plan(self):
             if not self._path_poses:
-                return self._x_ref
+                return unwrap_reference(self._x, self._x_ref)
             best = 0
             best_distance = 1.0e18
             for index, pose in enumerate(self._path_poses):
@@ -1835,6 +1845,8 @@ def main():
                     best = index
                     best_distance = distance
             ahead = min(len(self._path_poses) - 1, best + max(1, int(horizon) // 3))
+            if ahead >= len(self._path_poses) - 1:
+                return self._terminal_reference()
             return self._goal_reference(self._path_poses[ahead].pose)
 
         def _publish_horizon(self, prediction):
@@ -1984,7 +1996,7 @@ def main():
             stop_command = np.array(HOVER_COMMAND, dtype=float) if HOVER_SAFE else np.zeros(NU)
             latched, held = goal_latch(
                 measured,
-                reference,
+                self._terminal_reference(),
                 self._goal_latched,
                 self._goal_pos_tol,
                 self._goal_yaw_tol,

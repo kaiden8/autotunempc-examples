@@ -11,6 +11,11 @@ def main():
     from geometry_msgs.msg import PoseArray, PoseStamped
     from nav_msgs.msg import OccupancyGrid, Odometry, Path
     from std_msgs.msg import Bool, Float64MultiArray
+    try:
+        from visualization_msgs.msg import Marker, MarkerArray
+    except Exception:
+        Marker = None
+        MarkerArray = None
 
     from autotunempc_sample.mpc_node import HOVER_SAFE, NX, horizon
     from autotunempc_sample.planner.replanner import ReplanLoop
@@ -36,6 +41,7 @@ def main():
             self.declare_parameter("planned_path_topic", "/mpc/planned_path")
             self.declare_parameter("corridor_topic", "/mpc/corridors")
             self.declare_parameter("plan_ok_topic", "/mpc/plan_ok")
+            self.declare_parameter("obstacle_markers_topic", "/mpc/obstacles_markers")
             self.declare_parameter("odom_timeout_s", 0.5)
             self.declare_parameter("global_frame", "map")
             self.declare_parameter("odom_frame", "odom")
@@ -72,6 +78,11 @@ def main():
                 Float64MultiArray, str(self.get_parameter("corridor_topic").value), 10
             )
             self._ok_pub = self.create_publisher(Bool, str(self.get_parameter("plan_ok_topic").value), 10)
+            self._marker_pub = (
+                self.create_publisher(MarkerArray, str(self.get_parameter("obstacle_markers_topic").value), 10)
+                if MarkerArray is not None
+                else None
+            )
             self.create_timer(period, self._on_timer)
 
         def _on_odom(self, msg):
@@ -115,10 +126,45 @@ def main():
             self._goal = reference_from_pose(self._state, msg.pose)
             self._loop.tail = None
 
+        def _publish_obstacle_markers(self):
+            if self._marker_pub is None or Marker is None or MarkerArray is None:
+                return
+            array = MarkerArray()
+            clear = Marker()
+            clear.action = Marker.DELETEALL
+            array.markers.append(clear)
+            stamp = self.get_clock().now().to_msg()
+            frame = str(self.get_parameter("odom_frame").value) or "odom"
+            for idx, item in enumerate(self._obstacles or []):
+                radius = float(item.get("radius", 0.3))
+                if radius <= 0.0:
+                    radius = 0.3
+                marker = Marker()
+                marker.header.frame_id = frame
+                marker.header.stamp = stamp
+                marker.ns = "obstacles"
+                marker.id = int(idx)
+                marker.type = Marker.CYLINDER
+                marker.action = Marker.ADD
+                marker.pose.position.x = float(item.get("x", 0.0))
+                marker.pose.position.y = float(item.get("y", 0.0))
+                marker.pose.position.z = 0.25
+                marker.pose.orientation.w = 1.0
+                marker.scale.x = 2.0 * radius
+                marker.scale.y = 2.0 * radius
+                marker.scale.z = 0.5
+                marker.color.r = 1.0
+                marker.color.g = 0.2
+                marker.color.b = 0.2
+                marker.color.a = 0.75
+                array.markers.append(marker)
+            self._marker_pub.publish(array)
+
         def _on_obstacles(self, msg):
             from autotunempc_sample.planner_runtime import apply_obstacle_hook
 
             self._obstacles = apply_obstacle_hook(obstacles_from_poses(msg.poses), msg)
+            self._publish_obstacle_markers()
 
         def _on_costmap(self, msg):
             from autotunempc_sample.planner_runtime import apply_obstacle_hook
@@ -135,6 +181,7 @@ def main():
                 origin_y,
             )
             self._obstacles = apply_obstacle_hook(disks, msg)
+            self._publish_obstacle_markers()
 
         def _publish_path(self, states):
             message = Path()
@@ -145,13 +192,37 @@ def main():
                 pose.header = message.header
                 pose.pose.position.x = float(row[0]) if len(row) > 0 else 0.0
                 pose.pose.position.y = float(row[1]) if len(row) > 1 else 0.0
-                if len(row) > 2:
+                if HOVER_SAFE and len(row) > 2:
                     pose.pose.position.z = float(row[2])
-                pose.pose.orientation.w = 1.0
+                    pose.pose.orientation.w = 1.0
+                elif len(row) > 2:
+                    yaw = float(row[2])
+                    pose.pose.orientation.z = float(np.sin(0.5 * yaw))
+                    pose.pose.orientation.w = float(np.cos(0.5 * yaw))
+                else:
+                    pose.pose.orientation.w = 1.0
                 message.poses.append(pose)
             self._path_pub.publish(message)
 
+        def _progress_step(self):
+            tail = self._loop.tail
+            if tail is None or tail.X_ref is None or len(tail.X_ref) == 0:
+                return 0
+            rows = np.asarray(tail.X_ref, dtype=float)
+            width = 3 if (HOVER_SAFE and rows.shape[1] >= 3 and len(self._state) >= 3) else min(2, rows.shape[1], len(self._state))
+            deltas = rows[:, :width] - np.asarray(self._state[:width], dtype=float)
+            return int(np.argmin(np.sum(deltas * deltas, axis=1)))
+
+        def _publish_corridors(self, result, step):
+            samples = [self._loop.reference_at(int(step) + offset) for offset in range(int(horizon) + 1)]
+            flat = pack_corridors(result, samples, self._obstacles)
+            if flat is not None:
+                message = Float64MultiArray()
+                message.data = [float(value) for value in flat]
+                self._corridor_pub.publish(message)
+
         def _on_timer(self):
+            self._publish_obstacle_markers()
             if self._busy or self._goal is None or self._seen is None:
                 return
             now = self.get_clock().now().nanoseconds * 1.0e-9
@@ -159,29 +230,31 @@ def main():
                 return
             self._busy = True
             try:
-                if not self._loop.should_replan(now, self._state, 0, self._obstacles, 0.0):
+                step = self._progress_step()
+                tail = self._loop.tail
+                inflation = float(getattr(tail, "inflation_m", 0.0)) if tail is not None else 0.0
+                if not self._loop.should_replan(now, self._state, step, self._obstacles, inflation, float(make_plant().dt)):
+                    if tail is not None and tail.feasible:
+                        self._publish_corridors(tail, step)
                     return
                 result = self._loop.replan(
                     make_plant(),
                     self._state,
                     self._goal,
                     self._obstacles,
-                    0,
+                    step,
                     max_steps=80,
                     deadline_s=1.0,
                 )
                 ok = Bool()
                 if result.feasible:
                     self._publish_path(result.X_ref)
-                    samples = [self._loop.reference_at(offset) for offset in range(int(horizon) + 1)]
-                    flat = pack_corridors(result, samples, self._obstacles)
-                    if flat is not None:
-                        message = Float64MultiArray()
-                        message.data = [float(value) for value in flat]
-                        self._corridor_pub.publish(message)
+                    self._publish_corridors(result, 0)
                     ok.data = True
                 else:
                     ok.data = self._loop.tail is not None and not self._loop.blocked
+                    if ok.data:
+                        self._publish_corridors(self._loop.tail, step)
                     self.get_logger().warning("replan failed: %s" % (result.reason or "infeasible"))
                 self._ok_pub.publish(ok)
             finally:

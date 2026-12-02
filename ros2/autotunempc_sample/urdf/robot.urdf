@@ -1,0 +1,55 @@
+<?xml version="1.0"?>
+<robot name="autotunempc_robot">
+  <material name="blue"><color rgba="0.0 0.4 0.8 1.0"/></material>
+  <material name="black"><color rgba="0.1 0.1 0.1 1.0"/></material>
+  <material name="grey"><color rgba="0.6 0.6 0.6 1.0"/></material>
+  <material name="orange"><color rgba="1.0 0.45 0.0 1.0"/></material>
+  <link name="base_link">
+    <visual>
+      <origin xyz="0 0 0.1750"/>
+      <geometry><box size="0.6000 0.4400 0.1500"/></geometry>
+      <material name="blue"/>
+    </visual>
+    <visual>
+      <origin xyz="0.2700 0 0.2650"/>
+      <geometry><box size="0.06 0.2860 0.03"/></geometry>
+      <material name="orange"/>
+    </visual>
+  </link>
+  <link name="l_wheel_link">
+    <visual>
+      <origin rpy="1.57079632679 0 0" xyz="0 0 0"/>
+      <geometry><cylinder length="0.0500" radius="0.1000"/></geometry>
+      <material name="black"/>
+    </visual>
+  </link>
+  <joint name="l_wheel_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="l_wheel_link"/>
+    <origin xyz="0.0000 0.2450 0.1000"/>
+  </joint>
+  <link name="r_wheel_link">
+    <visual>
+      <origin rpy="1.57079632679 0 0" xyz="0 0 0"/>
+      <geometry><cylinder length="0.0500" radius="0.1000"/></geometry>
+      <material name="black"/>
+    </visual>
+  </link>
+  <joint name="r_wheel_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="r_wheel_link"/>
+    <origin xyz="0.0000 -0.2450 0.1000"/>
+  </joint>
+  <link name="front_caster">
+    <visual><geometry><sphere radius="0.0500"/></geometry><material name="grey"/></visual>
+  </link>
+  <joint name="front_caster_joint" type="fixed">
+    <parent link="base_link"/><child link="front_caster"/><origin xyz="0.2000 0 0.0500"/>
+  </joint>
+  <link name="rear_caster">
+    <visual><geometry><sphere radius="0.0500"/></geometry><material name="grey"/></visual>
+  </link>
+  <joint name="rear_caster_joint" type="fixed">
+    <parent link="base_link"/><child link="rear_caster"/><origin xyz="-0.2000 0 0.0500"/>
+  </joint>
+</robot>
