@@ -1,8 +1,4 @@
-Panels:
-  - Class: rviz_common/Displays
-    Name: Displays
-  - Class: rviz_common/Views
-    Name: Views
+Panels: []
 Visualization Manager:
   Class: ""
   Displays:
@@ -10,10 +6,10 @@ Visualization Manager:
       Enabled: true
       Name: Grid
       Plane: XY
-      Plane Cell Count: 40
+      Plane Cell Count: 44
       Cell Size: 1
-      Alpha: 0.45
-      Color: 64; 74; 92
+      Alpha: 0.68
+      Color: 96; 112; 138
     - Class: rviz_default_plugins/TF
       Enabled: true
       Name: TF
@@ -96,7 +92,7 @@ Visualization Manager:
   Global Options:
     Background Color: 22; 26; 34
     Fixed Frame: odom
-    Frame Rate: 30
+    Frame Rate: 60
   Tools:
     - Class: rviz_default_plugins/Interact
     - Class: rviz_default_plugins/MoveCamera
