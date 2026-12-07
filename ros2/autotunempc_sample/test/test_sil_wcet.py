@@ -91,7 +91,7 @@ def test_wcet_within_control_rate_budget():
     wcet_ms = float(np.max(arr))
     print(f"SIL WCET: mean={mean_ms:.2f}ms p95={p95_ms:.2f}ms wcet={wcet_ms:.2f}ms budget={budget_ms:.1f}ms")
     assert p95_ms < budget_ms, f"p95 {p95_ms:.2f} ms exceeded control budget {budget_ms:.1f} ms"
-    assert wcet_ms < max(budget_ms * 1.5, 100.0), f"WCET {wcet_ms:.2f} ms exceeded safety envelope"
+    assert wcet_ms < budget_ms * 1.5, f"WCET {wcet_ms:.2f} ms exceeded 1.5x budget ({budget_ms * 1.5:.1f} ms)"
 
 
 def test_nan_state_and_solver_overrun_shifted_horizon_fallback():

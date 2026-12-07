@@ -16,7 +16,12 @@ def _compile():
         return
     if not os.path.isfile(_script):
         return
-    subprocess.call(["bash", _script], cwd=_here, stdout=sys.stderr)
+    rc = subprocess.call(["bash", _script], cwd=_here, stdout=sys.stderr)
+    if rc != 0:
+        raise RuntimeError(
+            f"compile_codegen.sh failed with exit code {rc} "
+            "(install gcc/build-essential or set AUTOTUNE_SKIP_CODEGEN=1 to skip codegen)"
+        )
 
 
 class build_py(_build_py):

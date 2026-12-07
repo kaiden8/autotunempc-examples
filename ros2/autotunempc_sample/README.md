@@ -49,7 +49,7 @@ See `METHODS_AND_TUNING.md` for the complete discrete dynamics equations, tuned 
 
 The controller is a Nav2-shaped local planner, not a replacement for the whole Nav2 stack. Humble and Jazzy keep `enable_stamped_cmd_vel: false` and publish `geometry_msgs/msg/Twist`. Set it true, in `config/mpc_params.yaml`, to publish `geometry_msgs/msg/TwistStamped` with `header.stamp` from the node clock and `header.frame_id` from `base_frame` (default `base_link`). Rolling can use the stamped message.
 
-`global_frame` is `map`, `odom_frame` is `odom`, and `transform_tolerance` is `0.2` seconds. When `/goal_pose` or `/local_costmap/costmap` arrives in another frame, the planner asks `tf2_ros` for the planar transform into `odom`. If TF is not installed, or the lookup fails, the message is used in the frame it arrived in. OccupancyGrid cells `>= 100` are lethal.
+`global_frame` is `map`, `odom_frame` is `odom`, and `transform_tolerance` is `0.2` seconds. When `/goal_pose`, `/obstacles`, or `/local_costmap/costmap` arrives in another frame, both `planner_node` and `mpc_node` ask `tf2_ros` for the planar `(x, y, yaw)` transform into `odom`. If TF is unavailable or stale, the message is rejected with a throttled warning rather than using untransformed coordinates. OccupancyGrid cells `>= 100` are lethal.
 
 `use_sim_time` is a launch argument and a node parameter. The `/odom` watchdog reads the node clock, so Gazebo and rosbag playback do not age out on wall time. Remap the command with `cmd_vel_topic` (default `/cmd_vel`). The Nav2 bridge publishes `/cmd_vel_nav` for `nav2_collision_monitor` or `twist_mux`.
 

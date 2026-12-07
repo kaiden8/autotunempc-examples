@@ -1433,6 +1433,17 @@ class FieldController(MPCController):
             self._safe_A = np.zeros((N_SAFE * SAFE_DIM, horizon + 1))
             self._safe_b = np.full((N_SAFE, horizon + 1), 1.0e6)
 
+    def update_input_bounds(self, lo_u, hi_u):
+        lo = np.asarray(lo_u, dtype=float).reshape(NU)
+        hi = np.asarray(hi_u, dtype=float).reshape(NU)
+        if np.all(np.isfinite(lo)) and np.all(np.isfinite(hi)) and np.all(lo <= hi):
+            start = NX * (horizon + 1)
+            end = start + NU * horizon
+            self._lower_x = np.array(self._lower_x, dtype=float, copy=True)
+            self._upper_x = np.array(self._upper_x, dtype=float, copy=True)
+            self._lower_x[start:end] = np.tile(lo, horizon)
+            self._upper_x[start:end] = np.tile(hi, horizon)
+
     def step(self, x0, x_ref, u_prev=None, state_bias=None):
         state0 = np.asarray(x0, dtype=float).reshape(NX)
         reference = unwrap_reference(state0, x_ref)
@@ -1555,8 +1566,15 @@ def _load_ros():
 
 
 def _yaw_from_quaternion(quat):
-    sin_yaw = 2.0 * (quat.w * quat.z + quat.x * quat.y)
-    cos_yaw = 1.0 - 2.0 * (quat.y * quat.y + quat.z * quat.z)
+    qx = float(quat.x)
+    qy = float(quat.y)
+    qz = float(quat.z)
+    qw = float(quat.w)
+    norm_sq = qx * qx + qy * qy + qz * qz + qw * qw
+    if not math.isfinite(norm_sq) or norm_sq < 1.0e-6:
+        return math.nan
+    sin_yaw = 2.0 * (qw * qz + qx * qy)
+    cos_yaw = 1.0 - 2.0 * (qy * qy + qz * qz)
     return math.atan2(sin_yaw, cos_yaw)
 
 
@@ -1597,6 +1615,7 @@ def main():
         HEALTH_SHIFTED_FALLBACK,
         OdomWatchdog,
         ShiftedHorizonFallback,
+        _slew_toward,
         format_health_payload,
     )
 
@@ -1654,6 +1673,7 @@ def main():
             self._u_min_live = np.asarray(self.get_parameter("u_min").value, dtype=float).reshape(NU)
             self._u_max_live = np.asarray(self.get_parameter("u_max").value, dtype=float).reshape(NU)
             self._controller = FieldController()
+            self._controller.update_input_bounds(self._u_min_live, self._u_max_live)
             self.declare_parameter("solver_backend", "ipopt")
             self.declare_parameter("codegen", False)
             self.declare_parameter("control_rate_hz", 0.0)
@@ -1661,6 +1681,17 @@ def main():
             self._ticks = 0
             self._twist = None
             self._odom_warn_s = None
+            self._last_timer_s = None
+            self._tf_buffer = None
+            self._tf_listener = None
+            try:
+                import tf2_ros
+
+                self._tf_buffer = tf2_ros.Buffer()
+                self._tf_listener = tf2_ros.TransformListener(self._tf_buffer, self)
+            except Exception:
+                self._tf_buffer = None
+                self._tf_listener = None
             from autotunempc_sample.exported_plant import PLANT
             from autotunempc_sample.offset_free import OffsetFreePredictor
             self._plant = PLANT(build_f_disc())
@@ -1804,13 +1835,17 @@ def main():
                     self._offset.observer.d_hat_max = None if float(item.value) <= 0.0 else float(item.value)
                 elif item.name == "u_min" and list(item.value):
                     self._u_min_live = np.asarray(item.value, dtype=float).reshape(NU)
+                    self._controller.update_input_bounds(self._u_min_live, self._u_max_live)
+                    if self._rt not in (None, False):
+                        self._rt.update_input_bounds(self._u_min_live, self._u_max_live)
                 elif item.name == "u_max" and list(item.value):
                     self._u_max_live = np.asarray(item.value, dtype=float).reshape(NU)
-                elif item.name == "corridor_half_width":
-                    self._corridor_half_live = item.value
+                    self._controller.update_input_bounds(self._u_min_live, self._u_max_live)
+                    if self._rt not in (None, False):
+                        self._rt.update_input_bounds(self._u_min_live, self._u_max_live)
             return SetParametersResult(successful=True)
 
-        def _rt_step(self, reference, backend, solve_state=None):
+        def _rt_step(self, reference, backend, solve_state=None, solve_prev=None, solve_bias=None):
             if self._rt is None:
                 try:
                     from autotunempc_sample.exported_plant import PLANT
@@ -1821,24 +1856,61 @@ def main():
                         horizon=min(12, int(horizon)),
                         backend=chosen,
                         codegen=_as_bool(self.get_parameter("codegen").value),
+                        stage_weight=Q,
+                        input_weight=R,
+                        slew_weight=Rd,
+                        terminal_weight=Qf,
+                        n_half=int(N_SAFE) if SAFE_CORRIDORS else None,
                     )
+                    self._rt.update_input_bounds(self._u_min_live, self._u_max_live)
                 except Exception as exc:
                     self.get_logger().error("real-time solver unavailable: %s" % exc)
                     self._rt = False
             if self._rt is False:
                 return safe_command(
                     self._controller,
-                    self._x,
+                    self._x if solve_state is None else solve_state,
                     reference,
-                    self._u_prev,
-                    self._bias if ENABLE_DISTURBANCE_OBSERVER else None,
+                    self._u_prev if solve_prev is None else solve_prev,
+                    solve_bias if solve_bias is not None else (self._bias if ENABLE_DISTURBANCE_OBSERVER else None),
                 )
             state = self._x if solve_state is None else solve_state
-            result = self._rt.solve(state, reference, self._u_prev, None)
+            prev_u = self._u_prev if solve_prev is None else solve_prev
+            rt_ref = reference
+            rt_u_ref = None
+            plan_window = getattr(self._controller, "_plan_window", None)
+            if plan_window is not None:
+                rt_h = int(self._rt.horizon)
+                s_rows = np.asarray(plan_window[0], dtype=float)
+                u_rows = np.asarray(plan_window[1], dtype=float)
+                if s_rows.ndim == 2 and s_rows.shape[0] >= 1 and s_rows.shape[1] == NX:
+                    if s_rows.shape[0] >= rt_h + 1:
+                        rt_ref = s_rows[: rt_h + 1]
+                    else:
+                        pad = np.repeat(s_rows[-1:], rt_h + 1 - s_rows.shape[0], axis=0)
+                        rt_ref = np.vstack([s_rows, pad])
+                if u_rows.ndim == 2 and u_rows.shape[0] >= 1 and u_rows.shape[1] == NU:
+                    if u_rows.shape[0] >= rt_h:
+                        rt_u_ref = u_rows[:rt_h]
+                    else:
+                        pad_u = np.repeat(u_rows[-1:], rt_h - u_rows.shape[0], axis=0)
+                        rt_u_ref = np.vstack([u_rows, pad_u])
+            corridors = (self._controller._safe_A, self._controller._safe_b) if SAFE_CORRIDORS else None
+            result = self._rt.solve(
+                state,
+                rt_ref,
+                prev_u,
+                corridors,
+                state_bias=solve_bias,
+                input_reference=rt_u_ref,
+            )
+            if not result.success:
+                self._rt.reset_warm_start()
             prediction = None if result.state_prediction is None else np.asarray(result.state_prediction, dtype=float)
             ctrl_h = None if getattr(result, "control_horizon", None) is None else np.asarray(result.control_horizon, dtype=float)
             return np.asarray(result.u0, dtype=float), {
                 "success": bool(result.success),
+                "status": str(getattr(result, "status", "") or ""),
                 "prediction": prediction,
                 "control_horizon": ctrl_h,
                 "solve_time_s": float(getattr(result, "solve_time_ms", 0.0) or 0.0) * 1.0e-3,
@@ -1962,8 +2034,57 @@ def main():
             self._controller._safe_A = flat[:a_count].reshape((N_SAFE * SAFE_DIM, horizon + 1), order="F")
             self._controller._safe_b = flat[a_count:a_count + b_count].reshape((N_SAFE, horizon + 1), order="F")
 
+        def _reset_estimators(self):
+            self._controller.reset_delay()
+            self._offset.reset()
+            self._bias[:] = 0.0
+            self._x_prev = None
+            self._u_applied = None
+            self._last_timer_s = None
+
+        def _goal_into_odom(self, msg):
+            from autotunempc_sample.planner_runtime import apply_planar, try_lookup_planar
+
+            px = float(msg.pose.position.x)
+            py = float(msg.pose.position.y)
+            pz = float(msg.pose.position.z)
+            goal_yaw = _yaw_from_quaternion(msg.pose.orientation)
+            if not (math.isfinite(px) and math.isfinite(py) and math.isfinite(pz) and math.isfinite(goal_yaw)):
+                self.get_logger().warning("mpc_node rejected non-finite /goal_pose", throttle_duration_sec=1.0)
+                return False, None
+            target = str(self.get_parameter("odom_frame").value) or "odom"
+            source = str(getattr(getattr(msg, "header", None), "frame_id", "") or "").strip()
+            if not source or source == target:
+                return True, msg.pose
+            delta = try_lookup_planar(
+                self._tf_buffer,
+                target,
+                source,
+                self.get_clock().now(),
+                float(self.get_parameter("transform_tolerance").value),
+            )
+            if delta is None:
+                self.get_logger().warning(
+                    "TF %s -> %s unavailable in mpc_node; rejecting /goal_pose" % (source, target),
+                    throttle_duration_sec=1.0,
+                )
+                return False, None
+            mx, my, myaw = apply_planar(px, py, goal_yaw, delta)
+            pose_copy = PoseStamped().pose
+            pose_copy.position.x = mx
+            pose_copy.position.y = my
+            pose_copy.position.z = pz
+            pose_copy.orientation.x = 0.0
+            pose_copy.orientation.y = 0.0
+            pose_copy.orientation.z = float(math.sin(0.5 * myaw))
+            pose_copy.orientation.w = float(math.cos(0.5 * myaw))
+            return True, pose_copy
+
         def _on_goal(self, msg):
-            self._x_ref = self._goal_reference(msg.pose)
+            ok, pose_odom = self._goal_into_odom(msg)
+            if not ok or pose_odom is None:
+                return
+            self._x_ref = self._goal_reference(pose_odom)
             self._path_poses = []
             self._goal_latched = False
             self._last_prediction = None
@@ -2514,25 +2635,37 @@ def main():
             du_lo = np.asarray(du_min, dtype=float).reshape(NU)
             du_hi = np.asarray(du_max, dtype=float).reshape(NU)
             if not self._plan_ok:
-                command = stop_command
+                command = _slew_toward(
+                    self._u_prev,
+                    stop_command,
+                    self._u_min_live,
+                    self._u_max_live,
+                    du_lo,
+                    du_hi,
+                )
                 self._controller.reset_delay()
                 self._fallback.clear_horizon()
                 self._fallback_count = 0
                 self._publish(command)
-                self._u_prev = finite_command(command, command)
+                self._u_prev = finite_command(command, stop_command)
                 measured = np.array(self._x, copy=True)
                 if self._offset.active:
                     self._offset.push(measured, self._u_prev, self._u_prev)
                 self._x_prev = measured
                 self._u_applied = np.array(self._u_prev, copy=True)
+                self._last_timer_s = now
                 self._last_bias[:] = 0.0
                 self._last_prediction = None
                 self._publish_horizon(None)
                 age_s = None if self._watchdog.last_valid_s is None else max(0.0, now - self._watchdog.last_valid_s)
                 self._publish_health(HEALTH_BLOCKED, solve_ms=0.0, odom_age_s=age_s, reason="plan_blocked")
                 self._publish_visuals()
-                self.get_logger().warning("blocked goal; publishing the safe stop on /cmd_vel", throttle_duration_sec=1.0)
+                self.get_logger().warning("blocked goal; ramping to safe stop on /cmd_vel", throttle_duration_sec=1.0)
                 return
+            if self._watchdog.consume_relocalized():
+                self._reset_estimators()
+                if self._rt not in (None, False):
+                    self._rt.reset_warm_start()
             odom_ok, guarded, odom_age_s = self._watchdog.evaluate(
                 now,
                 self._u_prev,
@@ -2549,6 +2682,7 @@ def main():
                 self._bias[:] = 0.0
                 self._x_prev = None
                 self._u_applied = None
+                self._last_timer_s = None
                 self._u_prev = finite_command(guarded, stop_command)
                 self._publish(self._u_prev)
                 reason = "sensor_degraded" if self._watchdog.degraded else "odom_stale"
@@ -2557,8 +2691,9 @@ def main():
                 self._warn_stale(now, "stale or degraded /odom; ramping to safe stop on /cmd_vel")
                 return
             measured = np.array(self._x, copy=True)
+            elapsed_s = None if self._last_timer_s is None else max(0.0, now - self._last_timer_s)
             if self._offset.active:
-                predicted, previous, bias = self._offset.correct(measured)
+                predicted, previous, bias = self._offset.correct(measured, elapsed_s=elapsed_s)
                 if int(self._offset.delay_steps) == 0:
                     previous = self._u_prev
                 solve_state = predicted
@@ -2604,6 +2739,7 @@ def main():
                     self._offset.push(measured, self._u_prev, self._u_prev)
                 self._x_prev = np.array(self._x, copy=True)
                 self._u_applied = np.array(self._u_prev, copy=True)
+                self._last_timer_s = now
                 self._publish(self._u_prev)
                 self._last_prediction = None
                 self._publish_horizon(None)
@@ -2615,7 +2751,7 @@ def main():
             backend = str(self.get_parameter("solver_backend").value)
             self._controller._plan_window = self._build_horizon_window(solve_state)
             if backend in ("sqp_rti", "fatrop") or _as_bool(self.get_parameter("codegen").value):
-                command, info = self._rt_step(reference, backend, solve_state)
+                command, info = self._rt_step(reference, backend, solve_state, solve_prev, solve_bias)
             else:
                 command, info = safe_command(self._controller, solve_state, reference, solve_prev, solve_bias)
             # A solve longer than the remaining odom budget must still ramp to safe stop.
@@ -2636,6 +2772,7 @@ def main():
                 self._x_prev = None
                 self._u_applied = None
                 self._offset.reset()
+                self._last_timer_s = None
                 self._u_prev = finite_command(guarded_after, stop_command)
                 self._publish(self._u_prev)
                 self._publish_health(
@@ -2689,6 +2826,7 @@ def main():
                 self._offset.push(measured, applied, self._u_prev)
             self._x_prev = np.array(self._x, copy=True)
             self._u_applied = np.array(self._u_prev, copy=True)
+            self._last_timer_s = now
             self._ticks += 1
             self._publish(self._u_prev)
             self._last_prediction = info.get("prediction") if valid_solve else None
@@ -2711,7 +2849,10 @@ def main():
                 )
 
         def destroy_node(self):
-            self._publish(np.zeros(NU))
+            try:
+                self._publish(self._safe_stop())
+            except Exception:
+                pass
             return super().destroy_node()
 
     rclpy.init()

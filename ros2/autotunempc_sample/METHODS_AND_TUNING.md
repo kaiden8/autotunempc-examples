@@ -15,7 +15,7 @@ Auto-generated audit and reproducibility specification bundled with this ROS 2 c
 | Safe-Corridor Halfspaces | `enabled` |
 | Actuator Delay Compensation | `0` step(s) (`0.0 ms`) |
 | Offset-Free Disturbance Observer | `enabled` (gain `0.25`, LPF cutoff `1.0 Hz`) |
-| Engine Commit | `0e9182b4582a405a4c1c459441f69aeab1082522` |
+| Engine Commit | `33c5a5159e25d2f6920cf75598b6e863091bf5bc` |
 
 ## 2. Discrete Dynamics Equations
 
@@ -47,34 +47,34 @@ subject to $x_{i+1} = f_{\text{disc}}(x_i, u_i, d_i) + \hat{b}_k$, box bounds, s
 ### Stage State Weight `Q`
 ```python
 Q = [
-  [14, 0, 0],
-  [0, 14, 0],
-  [0, 0, 6]
+  [14.0, 0.0, 0.0],
+  [0.0, 14.0, 0.0],
+  [0.0, 0.0, 6.0]
 ]
 ```
 
 ### Control Effort Weight `R`
 ```python
 R = [
-  [0.05, 0],
-  [0, 0.03]
+  [0.05, 0.0],
+  [0.0, 0.03]
 ]
 ```
 
 ### Control Slew Weight `Rd` (`R_du`)
 ```python
 Rd = [
-  [0.02, 0],
-  [0, 0.015]
+  [0.02, 0.0],
+  [0.0, 0.015]
 ]
 ```
 
 ### Terminal State Weight `Qf`
 ```python
 Qf = [
-  [40, 0, 0],
-  [0, 40, 0],
-  [0, 0, 14]
+  [40.0, 0.0, 0.0],
+  [0.0, 40.0, 0.0],
+  [0.0, 0.0, 14.0]
 ]
 ```
 
@@ -99,10 +99,10 @@ Export-time steady-state solve profile (host CPU, uncompiled IPOPT baseline):
 | Metric | Measured Value |
 | :--- | :--- |
 | Solver | `ipopt` (5 timed ticks after warmup) |
-| Mean Solve Time | `1.764 ms` |
-| p95 Solve Time | `3.133 ms` |
-| Worst-Case Execution Time (WCET) | `3.587 ms` |
-| Control Period Budget (`dt`) | `100.0 ms` (`96.4%` headroom) |
+| Mean Solve Time | `2.898 ms` |
+| p95 Solve Time | `5.106 ms` |
+| Worst-Case Execution Time (WCET) | `5.837 ms` |
+| Control Period Budget (`dt`) | `100.0 ms` (`94.2%` headroom) |
 
 To run the bundled offline Software-in-the-Loop (SIL) & WCET verification suite on your target machine:
 

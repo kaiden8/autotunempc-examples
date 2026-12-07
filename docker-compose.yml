@@ -15,7 +15,7 @@ services:
       context: .
       dockerfile: ros2/Dockerfile
     image: autotunempc-ros2:humble
-    command: "bash -ec \"\n  python3 -m pytest -q src/autotunempc_sample/test/test_smoke.py\n\
+    command: "bash -ec \"\n  python3 -m pytest -q src/autotunempc_sample/test/test_smoke.py src/autotunempc_sample/test/test_sil_wcet.py\n\
       \  python3 /ws/sim/fake_sim.py &\n  SIM_PID=$$!\n  ros2 launch autotunempc_sample\
       \ mpc_controller.launch.py rviz:=false &\n  LAUNCH_PID=$$!\n  sleep 4\n  set\
       \ +e\n  python3 /ws/sim/verify_controller.py\n  STATUS=$$?\n  kill $$LAUNCH_PID\

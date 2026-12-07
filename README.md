@@ -10,41 +10,52 @@ All numbers below were measured inside the ROS 2 Humble Docker image (`autotunem
 
 | Solver | Mode | Mean | p95 | Max | Throughput |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `MPCController` (`ipopt`, `N=12`) | Flagship full safe-corridor NLP | `8.93 ms` | `9.06 ms` | `9.15 ms` | `111.9 Hz` |
-| `RealTimeSolver` (`sqp_rti`, `codegen=True`) | Compiled C oracle SQP-RTI | `3.21 ms` | `3.26 ms` | `3.42 ms` | `312.0 Hz` |
-| `RealTimeSolver` (`ipopt`, `codegen=True`) | Compiled C oracle IPOPT | `1.50 ms` | `1.57 ms` | `1.60 ms` | `667.7 Hz` |
+| `FieldController` (`ipopt`, `N=12`) | Flagship full safe-corridor NLP | `7.29 ms` | `8.24 ms` | `8.31 ms` | `137.2 Hz` |
+| `RealTimeSolver` (`sqp_rti`, `codegen=True`) | Compiled C-oracle SQP-RTI (full safe corridors + NLP slew + `d_hat`) | `2.60 ms` | `6.77 ms` | `9.10 ms` | `384.8 Hz` |
+| `RealTimeSolver` (`ipopt`, `codegen=True`) | Compiled C-oracle IPOPT (full safe corridors + NLP slew + `d_hat`) | `3.02 ms` | `3.43 ms` | `3.50 ms` | `331.5 Hz` |
 
 ### Flagship Safe-Corridor `ipopt` (`solver_backend: "ipopt"`, 9/9 PASS)
 
-Every active convex safe corridor, obstacle halfspace, and disturbance observer (`d_hat`) term runs live in the nonlinear solver (`max_dv <= 0.70`, `max_dw <= 0.80`, `0.005–0.031 m` terminal XY error on all 8 completed goals):
+Every active convex safe corridor, obstacle halfspace, and disturbance observer (`d_hat`) term runs live in the nonlinear solver (`max_dv <= 0.70`, `max_dw <= 0.80`, `0.009–0.033 m` terminal XY error on all 8 completed goals):
 
 | Scenario | Settle Time | XY Error | Yaw Error | Max `dv` / `dw` | Min Clearance | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `1_straight_2m` | `2.50 s` | `0.009 m` | `0.0 deg` | `0.70` / `0.00` | `n/a` | `plan_ok=True` |
-| `2_left_turn_90` | `3.34 s` | `0.005 m` | `3.6 deg` | `0.70` / `0.80` | `n/a` | `plan_ok=True` |
-| `3_obstacle_avoid` | `7.14 s` | `0.015 m` | `1.3 deg` | `0.51` / `0.80` | `0.43 m` | `plan_ok=True` |
+| `1_straight_2m` | `2.46 s` | `0.014 m` | `0.0 deg` | `0.70` / `0.00` | `n/a` | `plan_ok=True` |
+| `2_left_turn_90` | `3.34 s` | `0.009 m` | `2.4 deg` | `0.70` / `0.80` | `n/a` | `plan_ok=True` |
+| `3_obstacle_avoid` | `6.62 s` | `0.033 m` | `1.2 deg` | `0.70` / `0.80` | `0.41 m` | `plan_ok=True` |
 | `4_blocked_goal` | `>4 s` | `2.000 m` | `0.0 deg` | safe stop | `1.50 m` | `plan_ok=False` |
-| `5_slalom_3obs` | `8.68 s` | `0.031 m` | `0.8 deg` | `0.52` / `0.80` | `0.36 m` | `plan_ok=True`, `weave=True` |
-| `6_popup_replan` | `4.94 s` | `0.008 m` | `0.7 deg` | `0.70` / `0.80` | `0.40 m` | `plan_ok=True` |
-| `7_uturn_180` | `5.54 s` | `0.030 m` | `1.7 deg` | `0.29` / `0.80` | `n/a` | `plan_ok=True` |
-| `8_slip_25pct` | `2.74 s` | `0.012 m` | `0.0 deg` | `0.65` / `0.00` | `n/a` | `plan_ok=True` |
-| `9_drag_0p15` | `2.64 s` | `0.014 m` | `0.2 deg` | `0.70` / `0.80` | `n/a` | `plan_ok=True` |
+| `5_slalom_3obs` | `9.02 s` | `0.028 m` | `0.9 deg` | `0.52` / `0.80` | `0.36 m` | `plan_ok=True`, `weave=True` |
+| `6_popup_replan` | `6.02 s` | `0.031 m` | `1.3 deg` | `0.70` / `0.80` | `0.43 m` | `plan_ok=True` |
+| `7_uturn_180` | `5.44 s` | `0.031 m` | `1.9 deg` | `0.28` / `0.80` | `n/a` | `plan_ok=True` |
+| `8_slip_25pct` | `2.72 s` | `0.010 m` | `0.3 deg` | `0.65` / `0.80` | `n/a` | `plan_ok=True` |
+| `9_drag_0p15` | `2.54 s` | `0.013 m` | `0.0 deg` | `0.70` / `0.00` | `n/a` | `plan_ok=True` |
 
 ### Compiled C-Oracle `sqp_rti` (`solver_backend: "sqp_rti"`, 9/9 PASS)
 
-Compiled C-codegen real-time SQP-RTI (`max_dv <= 0.61`, `max_dw <= 0.80`, `0.003–0.035 m` terminal XY error on all 8 completed goals):
+Compiled C-codegen real-time SQP-RTI with full safe-corridor halfspaces, tuned weights, NLP slew constraints, and active `d_hat` disturbance compensation (`max_dv <= 0.70`, `max_dw <= 0.80`, `0.008–0.027 m` terminal XY error, `0.37–0.42 m` obstacle clearance):
 
 | Scenario | Settle Time | XY Error | Yaw Error | Max `dv` / `dw` | Min Clearance | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `1_straight_2m` | `2.06 s` | `0.035 m` | `0.0 deg` | `0.50` / `0.00` | `n/a` | `plan_ok=True` |
-| `2_left_turn_90` | `3.04 s` | `0.023 m` | `3.7 deg` | `0.49` / `0.59` | `n/a` | `plan_ok=True` |
-| `3_obstacle_avoid` | `4.44 s` | `0.003 m` | `2.4 deg` | `0.58` / `0.80` | `0.37 m` | `plan_ok=True` |
-| `4_blocked_goal` | `>4 s` | `1.930 m` | `0.0 deg` | safe stop | `1.43 m` | `plan_ok=False` |
-| `5_slalom_3obs` | `6.16 s` | `0.003 m` | `2.2 deg` | `0.39` / `0.80` | `0.22 m` | `plan_ok=True`, `weave=True` |
-| `6_popup_replan` | `5.84 s` | `0.003 m` | `3.9 deg` | `0.61` / `0.80` | `0.24 m` | `plan_ok=True` |
-| `7_uturn_180` | `3.66 s` | `0.014 m` | `3.6 deg` | `0.32` / `0.40` | `n/a` | `plan_ok=True` |
-| `8_slip_25pct` | `2.84 s` | `0.035 m` | `0.0 deg` | `0.50` / `0.00` | `n/a` | `plan_ok=True` |
-| `9_drag_0p15` | `2.54 s` | `0.027 m` | `0.0 deg` | `0.50` / `0.00` | `n/a` | `plan_ok=True` |
+| `1_straight_2m` | `4.16 s` | `0.010 m` | `0.0 deg` | `0.70` / `0.00` | `n/a` | `plan_ok=True` |
+| `2_left_turn_90` | `3.32 s` | `0.008 m` | `2.2 deg` | `0.70` / `0.80` | `n/a` | `plan_ok=True` |
+| `3_obstacle_avoid` | `7.14 s` | `0.014 m` | `1.9 deg` | `0.50` / `0.80` | `0.42 m` | `plan_ok=True` |
+| `4_blocked_goal` | `>4 s` | `2.000 m` | `0.0 deg` | safe stop | `1.50 m` | `plan_ok=False` |
+| `5_slalom_3obs` | `8.96 s` | `0.025 m` | `0.0 deg` | `0.53` / `0.80` | `0.37 m` | `plan_ok=True`, `weave=True` |
+| `6_popup_replan` | `7.56 s` | `0.014 m` | `1.3 deg` | `0.70` / `0.80` | `0.40 m` | `plan_ok=True` |
+| `7_uturn_180` | `6.02 s` | `0.027 m` | `4.1 deg` | `0.70` / `0.80` | `n/a` | `plan_ok=True` |
+| `8_slip_25pct` | `2.72 s` | `0.011 m` | `0.2 deg` | `0.65` / `0.65` | `n/a` | `plan_ok=True` |
+| `9_drag_0p15` | `2.54 s` | `0.014 m` | `0.0 deg` | `0.70` / `0.00` | `n/a` | `plan_ok=True` |
+
+## Auditability, Safety Heartbeat & Bundled SIL/WCET Verification
+
+Every exported ROS 2 package (including `ros2/autotunempc_sample/`) ships with:
+
+- **`/mpc/health` (`std_msgs/msg/String` JSON heartbeat + `/diagnostics`):** Reports real-time safety state (`OK` | `SHIFTED_FALLBACK` | `ODOM_TIMEOUT` | `BLOCKED` | `ESTOP`), `solve_ms`, `solve_ms_p95`, `wcet_ms`, `budget_ms`, `fallback_count`, `consecutive_fallbacks`, and `odom_age_ms`.
+- **`METHODS_AND_TUNING.md`:** Auto-generated audit and citation specification containing discrete dynamics equations, physical/SysID parameters, exact tuned `Q` / `R` / `Rd` / `Qf` matrices matching `config/mpc_params.yaml` bit-for-bit, input/state/slew constraints, runtime safety state machine, and export-time solve latency stats.
+- **`test/test_sil_wcet.py` & `test/test_smoke.py` (20 automated tests):** Offline SIL & WCET verification checking steady-state WCET vs. `control_rate_hz` budget (`wcet_ms < 1.5 * budget_ms`), multi-tier shifted-horizon fallback on NaN/overrun, `/odom` dropout hysteresis & pose-teleport recovery, `/mpc/health` schema, and `METHODS_AND_TUNING.md` completeness:
+  ```bash
+  python3 -m pytest -v ros2/autotunempc_sample/test/test_smoke.py ros2/autotunempc_sample/test/test_sil_wcet.py
+  ```
 
 ## Build & Run the Headless Verification Suite
 

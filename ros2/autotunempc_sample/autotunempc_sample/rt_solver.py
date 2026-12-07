@@ -104,6 +104,12 @@ class RealTimeSolver:
         codegen: bool = False,
         sqp_iterations: int = 6,
         cache_dir: Path | None = None,
+        stage_weight=None,
+        input_weight=None,
+        slew_weight=None,
+        terminal_weight=None,
+        n_half: int | None = None,
+        allow_ipopt_fallback: bool = True,
     ) -> None:
         if backend not in ("ipopt", "sqp_rti", "fatrop"):
             raise ValueError(f"unknown solver_backend {backend}")
@@ -117,29 +123,158 @@ class RealTimeSolver:
         self.nu = int(model.n_input)
         self.nd = int(model.n_disturbance)
         self.dim = _position_dim(model)
-        self.n_half = _halfspace_count(self.dim)
+        self.n_half = _halfspace_count(self.dim) if n_half is None else max(1, int(n_half))
+        self.allow_ipopt_fallback = bool(allow_ipopt_fallback)
+        self._Q, self._R, self._Rd, self._Qf = self._resolve_weights(
+            stage_weight, input_weight, slew_weight, terminal_weight
+        )
         self.backend_used = backend
         self.fallback = ""
         self.fallback_count = 0
         self._last = None
         self._build()
 
-    def _signature(self) -> str:
-        bounds = self.model.bounds
+    @classmethod
+    def _resolve_weights_for(cls, nx: int, nu: int, dim: int, stage_weight, input_weight, slew_weight, terminal_weight):
+        if stage_weight is None:
+            q = np.eye(nx, dtype=float)
+            q[0, 0] = 18.0
+            if nx > 1:
+                q[1, 1] = 18.0
+            if dim == 3 and nx > 2:
+                q[2, 2] = 12.0
+            elif nx > 2:
+                q[2, 2] = 8.0
+        else:
+            q = np.asarray(stage_weight, dtype=float).reshape(nx, nx)
+        r = (
+            np.eye(nu, dtype=float) * 0.15
+            if input_weight is None
+            else np.asarray(input_weight, dtype=float).reshape(nu, nu)
+        )
+        rd = (
+            np.eye(nu, dtype=float) * 0.35
+            if slew_weight is None
+            else np.asarray(slew_weight, dtype=float).reshape(nu, nu)
+        )
+        qf = (
+            4.0 * q
+            if terminal_weight is None
+            else np.asarray(terminal_weight, dtype=float).reshape(nx, nx)
+        )
+        return q, r, rd, qf
+
+    def _resolve_weights(self, stage_weight, input_weight, slew_weight, terminal_weight):
+        return self._resolve_weights_for(
+            self.nx, self.nu, self.dim, stage_weight, input_weight, slew_weight, terminal_weight
+        )
+
+    @staticmethod
+    def _model_param_items_for(model) -> list[str]:
+        if hasattr(model, "model_parameters"):
+            try:
+                params = model.model_parameters()
+                return [f"{k}={float(v):.9g}" for k, v in sorted(params.items())]
+            except Exception:
+                pass
+        items = []
+        for attr in (
+            "dt", "wheelbase", "slip", "gravity", "drag", "attitude_tau_s",
+            "mass", "added_surge", "added_sway", "inertia", "added_yaw",
+            "drag_surge", "drag_sway", "drag_yaw", "speed_floor_smoothing",
+            "cable_length", "cart_mass", "load_mass", "damping",
+        ):
+            if hasattr(model, attr):
+                val = getattr(model, attr)
+                if isinstance(val, (int, float, np.floating)):
+                    items.append(f"{attr}={float(val):.9g}")
+        return items
+
+    def _model_param_items(self) -> list[str]:
+        return self._model_param_items_for(self.model)
+
+    @classmethod
+    def signature_for(
+        cls,
+        model,
+        horizon: int | None = None,
+        *,
+        n_half: int | None = None,
+        stage_weight=None,
+        input_weight=None,
+        slew_weight=None,
+        terminal_weight=None,
+    ) -> str:
+        nx = int(model.n_state)
+        nu = int(model.n_input)
+        nd = int(model.n_disturbance)
+        dim = _position_dim(model)
+        nh = _halfspace_count(dim) if n_half is None else max(1, int(n_half))
+        h = int(model.horizon if horizon is None else horizon)
+        q, r, rd, qf = cls._resolve_weights_for(
+            nx, nu, dim, stage_weight, input_weight, slew_weight, terminal_weight
+        )
+        bounds = model.bounds
         blob = "|".join(
             [
-                type(self.model).__name__,
-                str(self.horizon),
-                str(self.nx),
-                str(self.nu),
-                str(self.nd),
-                str(self.n_half),
+                "rt_v2",
+                type(model).__name__,
+                ",".join(cls._model_param_items_for(model)),
+                str(h),
+                str(nx),
+                str(nu),
+                str(nd),
+                str(dim),
+                str(nh),
+                np.asarray(bounds.state_min, dtype=float).round(6).tobytes().hex(),
+                np.asarray(bounds.state_max, dtype=float).round(6).tobytes().hex(),
                 np.asarray(bounds.input_min, dtype=float).round(6).tobytes().hex(),
                 np.asarray(bounds.input_max, dtype=float).round(6).tobytes().hex(),
-                f"{float(self.model.dt):.6g}",
+                np.asarray(bounds.slew_min, dtype=float).round(6).tobytes().hex(),
+                np.asarray(bounds.slew_max, dtype=float).round(6).tobytes().hex(),
+                q.round(6).tobytes().hex(),
+                r.round(6).tobytes().hex(),
+                rd.round(6).tobytes().hex(),
+                qf.round(6).tobytes().hex(),
+                f"{float(model.dt):.9g}",
             ]
         )
         return hashlib.sha256(blob.encode()).hexdigest()[:16]
+
+    def _signature(self) -> str:
+        return self.signature_for(
+            self.model,
+            self.horizon,
+            n_half=self.n_half,
+            stage_weight=self._Q,
+            input_weight=self._R,
+            slew_weight=self._Rd,
+            terminal_weight=self._Qf,
+        )
+
+    def _state_box(self) -> tuple[np.ndarray, np.ndarray]:
+        bounds = self.model.bounds
+        lo = np.clip(np.asarray(bounds.state_min, dtype=float).reshape(self.nx), -1.0e3, 1.0e3)
+        hi = np.clip(np.asarray(bounds.state_max, dtype=float).reshape(self.nx), -1.0e3, 1.0e3)
+        hi = np.maximum(hi, lo + 1.0e-6)
+        return lo, hi
+
+    def update_input_bounds(self, u_min, u_max) -> None:
+        lo = np.asarray(u_min, dtype=float).reshape(self.nu)
+        hi = np.asarray(u_max, dtype=float).reshape(self.nu)
+        self.model.bounds.input_min = lo.copy()
+        self.model.bounds.input_max = hi.copy()
+        start = self._state_count
+        end = start + self._input_count
+        self._lower_x[start:end] = np.tile(lo, self.horizon)
+        self._upper_x[start:end] = np.tile(hi, self.horizon)
+        if self._stage is not None:
+            cursor = 0
+            for _stage in range(self.horizon):
+                cursor += self.nx
+                self._stage_lower[cursor : cursor + self.nu] = lo
+                self._stage_upper[cursor : cursor + self.nu] = hi
+                cursor += self.nu + self.n_half
 
     def _build(self) -> None:
         import casadi as ca
@@ -152,59 +287,76 @@ class RealTimeSolver:
         inputs = ca.SX.sym("U", nu, N)
         slacks = ca.SX.sym("S", n_half, N + 1)
         measured = ca.SX.sym("x0", nx)
-        reference = ca.SX.sym("xref", nx)
+        ref_traj = ca.SX.sym("Xref", nx, N + 1)
+        u_ref_traj = ca.SX.sym("Uref", nu, N)
         previous = ca.SX.sym("uprev", nu)
-        matrix_a = ca.SX.sym("A", n_half, self.dim)
-        vector_b = ca.SX.sym("b", n_half)
+        state_bias = ca.SX.sym("bias", nx)
+        matrix_a = ca.SX.sym("A", n_half * self.dim, N + 1)
+        vector_b = ca.SX.sym("b", n_half, N + 1)
         bounds = model.bounds
-        stage = np.eye(nx)
-        stage[0, 0] = 18.0
-        if nx > 1:
-            stage[1, 1] = 18.0
-        if self.dim == 3 and nx > 2:
-            stage[2, 2] = 12.0
-        else:
-            stage[min(2, nx - 1), min(2, nx - 1)] = 8.0
-        control = np.eye(nu) * 0.15
-        slew = np.eye(nu) * 0.35
+        stage = self._Q
+        control = self._R
+        slew = self._Rd
+        terminal_w = self._Qf
         dynamics = [states[:, 0] - measured]
         corridors = []
+        slew_rows = []
         cost = 0
         for stage_index in range(N):
-            successor = _step(flow, states[:, stage_index], inputs[:, stage_index], nd)
+            successor = _step(flow, states[:, stage_index], inputs[:, stage_index], nd) + state_bias
             dynamics.append(states[:, stage_index + 1] - successor)
             delta = inputs[:, 0] - previous if stage_index == 0 else inputs[:, stage_index] - inputs[:, stage_index - 1]
-            error = states[:, stage_index] - reference
+            slew_rows.append(delta)
+            error = states[:, stage_index] - ref_traj[:, stage_index]
+            u_err = inputs[:, stage_index] - u_ref_traj[:, stage_index]
             cost = cost + ca.dot(error, ca.DM(stage) @ error)
-            cost = cost + ca.dot(inputs[:, stage_index], ca.DM(control) @ inputs[:, stage_index])
+            cost = cost + ca.dot(u_err, ca.DM(control) @ u_err)
             cost = cost + ca.dot(delta, ca.DM(slew) @ delta)
             position = states[: self.dim, stage_index]
-            corridors.append(ca.mtimes(matrix_a, position) - vector_b - slacks[:, stage_index])
+            a_stage = ca.reshape(matrix_a[:, stage_index], n_half, self.dim)
+            corridors.append(ca.mtimes(a_stage, position) - vector_b[:, stage_index] - slacks[:, stage_index])
             cost = cost + 400.0 * ca.sum1(slacks[:, stage_index]) + 40.0 * ca.sumsqr(slacks[:, stage_index])
-        terminal = states[:, N] - reference
-        cost = cost + ca.dot(terminal, ca.DM(4.0 * stage) @ terminal)
+        terminal = states[:, N] - ref_traj[:, N]
+        cost = cost + ca.dot(terminal, ca.DM(terminal_w) @ terminal)
         position_n = states[: self.dim, N]
-        corridors.append(ca.mtimes(matrix_a, position_n) - vector_b - slacks[:, N])
+        a_last = ca.reshape(matrix_a[:, N], n_half, self.dim)
+        corridors.append(ca.mtimes(a_last, position_n) - vector_b[:, N] - slacks[:, N])
         cost = cost + 400.0 * ca.sum1(slacks[:, N]) + 40.0 * ca.sumsqr(slacks[:, N])
-        defects = dynamics + corridors
+        defects = dynamics + corridors + slew_rows
         decision = ca.vertcat(ca.vec(states), ca.vec(inputs), ca.vec(slacks))
-        parameter = ca.vertcat(measured, reference, previous, ca.vec(matrix_a), vector_b)
+        parameter = ca.vertcat(
+            measured,
+            ca.vec(ref_traj),
+            ca.vec(u_ref_traj),
+            previous,
+            state_bias,
+            ca.vec(matrix_a),
+            ca.vec(vector_b),
+        )
         self._nlp = {"x": decision, "f": cost, "g": ca.vertcat(*defects), "p": parameter}
         self._n_eq = (N + 1) * nx
-        n_constraint = int(self._nlp["g"].numel())
-        self._lower_g = np.concatenate([np.zeros(self._n_eq), np.full(n_constraint - self._n_eq, -np.inf)])
-        self._upper_g = np.zeros(n_constraint)
+        self._n_corr = (N + 1) * n_half
+        self._n_slew = N * nu
+        slew_lo = np.tile(np.asarray(bounds.slew_min, dtype=float).reshape(nu), N)
+        slew_hi = np.tile(np.asarray(bounds.slew_max, dtype=float).reshape(nu), N)
+        self._lower_g = np.concatenate(
+            [np.zeros(self._n_eq), np.full(self._n_corr, -np.inf), slew_lo]
+        )
+        self._upper_g = np.concatenate(
+            [np.zeros(self._n_eq), np.zeros(self._n_corr), slew_hi]
+        )
+        x_lo, x_hi = self._state_box()
         self._lower_x = np.concatenate(
             [
-                np.full(nx * (N + 1), -1.0e3),
-                np.tile(np.asarray(bounds.input_min, dtype=float), N),
+                np.tile(x_lo, N + 1),
+                np.tile(np.asarray(bounds.input_min, dtype=float).reshape(nu), N),
                 np.zeros(n_half * (N + 1)),
             ]
         )
         self._upper_x = np.concatenate(
             [
-                np.full(nx * (N + 1), 1.0e3),
-                np.tile(np.asarray(bounds.input_max, dtype=float), N),
+                np.tile(x_hi, N + 1),
+                np.tile(np.asarray(bounds.input_max, dtype=float).reshape(nu), N),
                 np.full(n_half * (N + 1), 20.0),
             ]
         )
@@ -242,7 +394,7 @@ class RealTimeSolver:
         """Stage-ordered OCP. CasADi's FATROP plugin reads each stage as ``[x_k, u_k]``.
 
         Corridor slacks ride in the control block, so a half-space row touches
-        only that stage. Dynamics equalities are the ``x_{k+1} - f(x_k, u_k)``
+        only that stage. Dynamics equalities are the ``x_{k+1} - (f(x_k, u_k) + bias)``
         rows the plugin factors with a Riccati recursion.
         """
 
@@ -255,6 +407,7 @@ class RealTimeSolver:
         n_half = self.n_half
         flow = model.f_disc()
         bounds = model.bounds
+        x_lo, x_hi = self._state_box()
         symbols: list = []
         lower: list[float] = []
         upper: list[float] = []
@@ -272,42 +425,49 @@ class RealTimeSolver:
         controls = []
         slacks = []
         for stage in range(N + 1):
-            states.append(allocate(nx, -1.0e3, 1.0e3))
+            states.append(allocate(nx, x_lo, x_hi))
             if stage < N:
                 controls.append(allocate(nu, bounds.input_min, bounds.input_max))
             slacks.append(allocate(n_half, 0.0, 20.0))
         decision = ca.vertcat(*symbols)
         measured = ca.SX.sym("x0", nx)
-        reference = ca.SX.sym("xref", nx)
+        ref_traj = ca.SX.sym("Xref", nx, N + 1)
+        u_ref_traj = ca.SX.sym("Uref", nu, N)
         previous = ca.SX.sym("uprev", nu)
-        matrix_a = ca.SX.sym("A", n_half, self.dim)
-        vector_b = ca.SX.sym("b", n_half)
-        parameter = ca.vertcat(measured, reference, previous, ca.vec(matrix_a), vector_b)
-        stage_weight = np.eye(nx)
-        stage_weight[0, 0] = 18.0
-        if nx > 1:
-            stage_weight[1, 1] = 18.0
-        if self.dim == 3 and nx > 2:
-            stage_weight[2, 2] = 12.0
-        elif nx > 2:
-            stage_weight[2, 2] = 8.0
-        control_weight = np.eye(nu) * 0.15
-        slew_weight = np.eye(nu) * 0.35
+        state_bias = ca.SX.sym("bias", nx)
+        matrix_a = ca.SX.sym("A", n_half * self.dim, N + 1)
+        vector_b = ca.SX.sym("b", n_half, N + 1)
+        parameter = ca.vertcat(
+            measured,
+            ca.vec(ref_traj),
+            ca.vec(u_ref_traj),
+            previous,
+            state_bias,
+            ca.vec(matrix_a),
+            ca.vec(vector_b),
+        )
+        stage_weight = self._Q
+        control_weight = self._R
+        slew_weight = self._Rd
+        terminal_weight = self._Qf
         rows = []
         cost = 0
         for stage in range(N):
-            successor = _step(flow, states[stage], controls[stage], nd)
+            successor = _step(flow, states[stage], controls[stage], nd) + state_bias
             rows.append(states[stage + 1] - successor)
-            rows.append(ca.mtimes(matrix_a, states[stage][: self.dim]) - vector_b - slacks[stage])
-            error = states[stage] - reference
+            a_stage = ca.reshape(matrix_a[:, stage], n_half, self.dim)
+            rows.append(ca.mtimes(a_stage, states[stage][: self.dim]) - vector_b[:, stage] - slacks[stage])
+            error = states[stage] - ref_traj[:, stage]
+            u_err = controls[stage] - u_ref_traj[:, stage]
             delta = controls[stage] - previous if stage == 0 else controls[stage] - controls[stage - 1]
             cost = cost + ca.dot(error, ca.DM(stage_weight) @ error)
-            cost = cost + ca.dot(controls[stage], ca.DM(control_weight) @ controls[stage])
+            cost = cost + ca.dot(u_err, ca.DM(control_weight) @ u_err)
             cost = cost + ca.dot(delta, ca.DM(slew_weight) @ delta)
             cost = cost + 400.0 * ca.sum1(slacks[stage]) + 40.0 * ca.sumsqr(slacks[stage])
-        rows.append(ca.mtimes(matrix_a, states[N][: self.dim]) - vector_b - slacks[N])
-        terminal = states[N] - reference
-        cost = cost + ca.dot(terminal, ca.DM(4.0 * stage_weight) @ terminal)
+        a_last = ca.reshape(matrix_a[:, N], n_half, self.dim)
+        rows.append(ca.mtimes(a_last, states[N][: self.dim]) - vector_b[:, N] - slacks[N])
+        terminal = states[N] - ref_traj[:, N]
+        cost = cost + ca.dot(terminal, ca.DM(terminal_weight) @ terminal)
         cost = cost + 400.0 * ca.sum1(slacks[N]) + 40.0 * ca.sumsqr(slacks[N])
         constraint = ca.vertcat(*rows)
         oracle = ca.Function(
@@ -436,20 +596,94 @@ class RealTimeSolver:
         bound = np.concatenate((center + span, -center + span))
         return matrix, bound
 
-    def _pack_halfspaces(self, corridors, reference: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        matrix, bound = self._default_halfspaces(reference)
+    def _pack_halfspaces(self, corridors, ref_traj: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Pack per-stage halfspaces ``(n_half * dim, N + 1)`` and ``(n_half, N + 1)``.
+
+        Accepts:
+        - ``None`` / empty: wide inactive box around each stage reference
+        - tuple ``(safe_A, safe_b)`` already shaped ``(n_rows * dim, H + 1)`` / ``(n_rows, H + 1)``
+        - list of stage dicts ``[{"A": ..., "b": ...}, ...]`` (from ``stage_halfspaces``)
+        """
+
+        stages = self.horizon + 1
+        packed_a = np.zeros((self.n_half * self.dim, stages), dtype=float)
+        packed_b = np.full((self.n_half, stages), 1.0e3, dtype=float)
+        if (
+            isinstance(corridors, tuple)
+            and len(corridors) == 2
+            and corridors[0] is not None
+            and corridors[1] is not None
+        ):
+            raw_a = np.asarray(corridors[0], dtype=float)
+            raw_b = np.asarray(corridors[1], dtype=float)
+            if raw_a.ndim == 2 and raw_b.ndim == 2 and raw_b.shape[0] > 0:
+                in_rows = raw_b.shape[0]
+                in_cols = max(1, raw_a.shape[0] // in_rows)
+                copy_rows = min(self.n_half, in_rows)
+                copy_cols = min(self.dim, in_cols)
+                for st in range(stages):
+                    src_st = min(st, raw_b.shape[1] - 1)
+                    block_in = raw_a[:, src_st].reshape((in_rows, in_cols), order="F")
+                    block_out = np.zeros((self.n_half, self.dim), dtype=float)
+                    block_out[:copy_rows, :copy_cols] = block_in[:copy_rows, :copy_cols]
+                    packed_a[:, st] = block_out.reshape(-1, order="F")
+                    packed_b[:copy_rows, st] = raw_b[:copy_rows, src_st]
+                return packed_a, packed_b
         if not corridors:
-            return matrix, bound
-        first = corridors[0]
-        rows = np.asarray(first["A"], dtype=float)
-        rhs = np.asarray(first["b"], dtype=float).reshape(-1)
-        count = min(self.n_half, rows.shape[0], rhs.shape[0])
-        cols = min(self.dim, rows.shape[1])
-        packed = np.zeros((self.n_half, self.dim))
-        packed_b = np.full(self.n_half, 1.0e3)
-        packed[:count, :cols] = rows[:count, :cols]
-        packed_b[:count] = rhs[:count]
-        return packed, packed_b
+            for st in range(stages):
+                mat, bnd = self._default_halfspaces(ref_traj[:, st])
+                count = min(self.n_half, mat.shape[0])
+                block = np.zeros((self.n_half, self.dim), dtype=float)
+                block[:count, : self.dim] = mat[:count, : self.dim]
+                packed_a[:, st] = block.reshape(-1, order="F")
+                packed_b[:count, st] = bnd[:count]
+            return packed_a, packed_b
+        for st in range(stages):
+            item = corridors[min(st, len(corridors) - 1)]
+            rows = np.asarray(item["A"], dtype=float)
+            rhs = np.asarray(item["b"], dtype=float).reshape(-1)
+            count = min(self.n_half, rows.shape[0], rhs.shape[0])
+            cols = min(self.dim, rows.shape[1]) if rows.ndim == 2 else 0
+            block = np.zeros((self.n_half, self.dim), dtype=float)
+            if count > 0 and cols > 0:
+                block[:count, :cols] = rows[:count, :cols]
+            packed_a[:, st] = block.reshape(-1, order="F")
+            if count > 0:
+                packed_b[:count, st] = rhs[:count]
+        return packed_a, packed_b
+
+    def _pack_references(self, reference, input_reference=None) -> tuple[np.ndarray, np.ndarray]:
+        ref_arr = np.asarray(reference, dtype=float)
+        if ref_arr.ndim == 1:
+            ref_traj = np.tile(ref_arr.reshape(self.nx, 1), (1, self.horizon + 1))
+        else:
+            rows = ref_arr.reshape(-1, self.nx)
+            if len(rows) >= self.horizon + 1:
+                rows = rows[: self.horizon + 1]
+            else:
+                pad = np.repeat(rows[-1:], self.horizon + 1 - len(rows), axis=0)
+                rows = np.vstack((rows, pad))
+            ref_traj = rows.T.copy()
+        if input_reference is None:
+            u_ref_traj = np.zeros((self.nu, self.horizon), dtype=float)
+        else:
+            u_arr = np.asarray(input_reference, dtype=float)
+            if u_arr.ndim == 1:
+                u_ref_traj = np.tile(u_arr.reshape(self.nu, 1), (1, self.horizon))
+            else:
+                u_rows = u_arr.reshape(-1, self.nu)
+                if len(u_rows) >= self.horizon:
+                    u_rows = u_rows[: self.horizon]
+                else:
+                    pad = np.repeat(u_rows[-1:], self.horizon - len(u_rows), axis=0)
+                    u_rows = np.vstack((u_rows, pad))
+                u_ref_traj = u_rows.T.copy()
+        return ref_traj, u_ref_traj
+
+    def reset_warm_start(self) -> None:
+        self._last = None
+        if hasattr(self, "_stage_last"):
+            self._stage_last = None
 
     def _shift(self, decision: np.ndarray, state0: np.ndarray) -> np.ndarray:
         states = decision[: self._state_count].reshape((self.nx, self.horizon + 1), order="F")
@@ -511,32 +745,64 @@ class RealTimeSolver:
         except Exception:
             stats = {}
         status = str(stats.get("return_status") or "")
-        success = bool(stats.get("success")) or ("Succeed" in status) or ("Acceptable" in status) or status in {"0", "1"}
+        bad_tokens = ("Infeasible", "Invalid", "Error", "Failed", "NaN", "Restoration_Failed")
+        has_bad = any(tok.lower() in status.lower() for tok in bad_tokens)
+        success = (not has_bad) and (
+            bool(stats.get("success"))
+            or ("Succeed" in status)
+            or ("Acceptable" in status)
+            or status in {"0", "1"}
+        )
         decision = np.asarray(solved["x"], dtype=float).reshape(-1)
         if not np.all(np.isfinite(decision)):
             return None, status or "nonfinite", False
+        g_val = np.asarray(solved.get("g", []), dtype=float).reshape(-1)
+        if g_val.size >= self._n_eq and not np.all(np.isfinite(g_val[: self._n_eq])):
+            return None, status or "nonfinite_eq", False
+        eq_viol = float(np.max(np.abs(g_val[: self._n_eq]))) if g_val.size >= self._n_eq else 0.0
+        if has_bad or eq_viol > 5.0e-2:
+            return None, status or f"eq_violation_{eq_viol:.3f}", False
         return decision, status or "ok", success
 
-    def solve(self, state0, reference, u_prev=None, corridors=None) -> RealTimeResult:
+    def solve(
+        self,
+        state0,
+        reference,
+        u_prev=None,
+        corridors=None,
+        *,
+        state_bias=None,
+        input_reference=None,
+    ) -> RealTimeResult:
         state0 = np.asarray(state0, dtype=float).reshape(self.nx)
-        reference = np.asarray(reference, dtype=float).reshape(self.nx)
+        bounds = self.model.bounds
         if u_prev is None:
-            previous = np.zeros(self.nu)
+            previous = np.zeros(self.nu, dtype=float)
         else:
             previous = np.asarray(u_prev, dtype=float).reshape(self.nu)
+        previous = np.clip(previous, bounds.input_min, bounds.input_max)
+        if state_bias is None:
+            bias = np.zeros(self.nx, dtype=float)
+        else:
+            bias = np.asarray(state_bias, dtype=float).reshape(self.nx)
+            if not np.all(np.isfinite(bias)):
+                bias = np.zeros(self.nx, dtype=float)
+        ref_traj, u_ref_traj = self._pack_references(reference, input_reference)
         if self.backend == "fatrop" and self._stage is not None:
-            return self._solve_stage(state0, reference, previous, corridors)
-        matrix, bound = self._pack_halfspaces(corridors, reference)
+            return self._solve_stage(state0, ref_traj, u_ref_traj, previous, corridors, bias)
+        matrix, bound = self._pack_halfspaces(corridors, ref_traj)
         parameter = np.concatenate(
             [
                 state0,
-                reference,
+                np.asfortranarray(ref_traj).reshape(-1, order="F"),
+                np.asfortranarray(u_ref_traj).reshape(-1, order="F"),
                 previous,
+                bias,
                 np.asfortranarray(matrix).reshape(-1, order="F"),
-                bound,
+                np.asfortranarray(bound).reshape(-1, order="F"),
             ]
         )
-        guess = self._guess(state0, reference, previous)
+        guess = self._guess(state0, ref_traj[:, -1], previous)
         started = time.perf_counter()
         solver = self._ipopt
         used = "ipopt"
@@ -547,17 +813,20 @@ class RealTimeSolver:
         if used == "sqp_rti" and decision is not None:
             success = True
         if decision is None and used != "ipopt":
-            decision, status, success = self._call(self._ipopt, guess, parameter)
-            used = "ipopt"
+            self.reset_warm_start()
             self.fallback = status
             self.fallback_count += 1
+            if self.allow_ipopt_fallback:
+                cold_guess = self._guess(state0, ref_traj[:, -1], previous)
+                decision, status, success = self._call(self._ipopt, cold_guess, parameter)
+                used = "ipopt"
         elapsed = (time.perf_counter() - started) * 1.0e3
         if decision is None:
-            command = np.clip(previous, self.model.bounds.input_min, self.model.bounds.input_max)
-            return RealTimeResult(False, status, command, None, elapsed, used, self.codegen, 0.0)
+            self.reset_warm_start()
+            command = np.clip(previous, bounds.input_min, bounds.input_max)
+            return RealTimeResult(False, status, command, None, elapsed, used, self.codegen, 0.0, None)
         self._last = decision
         command = decision[self._state_count : self._state_count + self.nu].copy()
-        bounds = self.model.bounds
         command = np.clip(command, bounds.input_min, bounds.input_max)
         command = np.clip(command, previous + bounds.slew_min, previous + bounds.slew_max)
         command = np.clip(command, bounds.input_min, bounds.input_max)
@@ -581,36 +850,49 @@ class RealTimeSolver:
         pieces.append(np.zeros(self.n_half))
         return np.concatenate(pieces)
 
-    def _solve_stage(self, state0, reference, previous, corridors) -> RealTimeResult:
-        matrix, bound = self._pack_halfspaces(corridors, reference)
+    def _solve_stage(self, state0, ref_traj, u_ref_traj, previous, corridors, bias) -> RealTimeResult:
+        matrix, bound = self._pack_halfspaces(corridors, ref_traj)
         parameter = np.concatenate(
             [
                 state0,
-                reference,
+                np.asfortranarray(ref_traj).reshape(-1, order="F"),
+                np.asfortranarray(u_ref_traj).reshape(-1, order="F"),
                 previous,
+                bias,
                 np.asfortranarray(matrix).reshape(-1, order="F"),
-                bound,
+                np.asfortranarray(bound).reshape(-1, order="F"),
             ]
         )
+        bounds = self.model.bounds
         lower = self._stage_lower.copy()
         upper = self._stage_upper.copy()
         lower[: self.nx] = state0
         upper[: self.nx] = state0
+        # Enforce stage-0 slew bounds directly in FATROP box bounds.
+        u0_lo = np.maximum(bounds.input_min, previous + bounds.slew_min)
+        u0_hi = np.minimum(bounds.input_max, previous + bounds.slew_max)
+        u0_hi = np.maximum(u0_hi, u0_lo)
+        lower[self.nx : self.nx + self.nu] = u0_lo
+        upper[self.nx : self.nx + self.nu] = u0_hi
         guess = self._stage_guess(state0, previous)
         started = time.perf_counter()
         decision, status, success = self._call_stage(self._stage, guess, parameter, lower, upper)
         used = "fatrop"
         if decision is None:
+            self._stage_last = None
             self.fallback_count += 1
-            stacked = self._solve_stacked(state0, reference, previous, corridors)
+            self.fallback = status
+            if not self.allow_ipopt_fallback:
+                elapsed = (time.perf_counter() - started) * 1.0e3
+                command = np.clip(previous, bounds.input_min, bounds.input_max)
+                return RealTimeResult(False, status, command, None, elapsed, used, self.codegen, 0.0, None)
+            stacked = self._solve_stacked(state0, ref_traj.T, previous, corridors, state_bias=bias, input_reference=u_ref_traj.T)
             stacked.solve_time_ms += (time.perf_counter() - started) * 1.0e3
             stacked.backend = "ipopt"
-            self.fallback = status
             return stacked
         elapsed = (time.perf_counter() - started) * 1.0e3
         self._stage_last = decision
         command = decision[self.nx : self.nx + self.nu].copy()
-        bounds = self.model.bounds
         command = np.clip(command, bounds.input_min, bounds.input_max)
         command = np.clip(command, previous + bounds.slew_min, previous + bounds.slew_max)
         command = np.clip(command, bounds.input_min, bounds.input_max)
@@ -690,11 +972,18 @@ class RealTimeSolver:
             return 0.0
         return float(np.max(finite))
 
-    def _solve_stacked(self, state0, reference, previous, corridors) -> RealTimeResult:
+    def _solve_stacked(self, state0, reference, previous, corridors, *, state_bias=None, input_reference=None) -> RealTimeResult:
         saved = self.backend
         self.backend = "ipopt"
         try:
-            return self.solve(state0, reference, previous, corridors)
+            return self.solve(
+                state0,
+                reference,
+                previous,
+                corridors,
+                state_bias=state_bias,
+                input_reference=input_reference,
+            )
         finally:
             self.backend = saved
 

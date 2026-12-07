@@ -77,25 +77,52 @@ def apply_planar(x, y, yaw, delta):
 
 
 def try_lookup_planar(buffer, target, source, when, tolerance_s):
-    """Planar TF from source into target. None when the frames match or TF is unavailable."""
+    """Planar TF from source into target. None when TF is unavailable or stale."""
 
-    target = str(target or "")
-    source = str(source or "")
+    target = str(target or "").strip()
+    source = str(source or "").strip()
     if not source or source == target or buffer is None:
         return None
+    tol = max(0.0, float(tolerance_s))
+    found = None
     try:
         from rclpy.duration import Duration
 
-        found = buffer.lookup_transform(target, source, when, timeout=Duration(seconds=float(tolerance_s)))
+        found = buffer.lookup_transform(target, source, when, timeout=Duration(seconds=tol))
     except Exception:
+        try:
+            from rclpy.duration import Duration
+            from rclpy.time import Time
+
+            latest = buffer.lookup_transform(target, source, Time(), timeout=Duration(seconds=tol))
+            stamp_s = float(getattr(latest.header.stamp, "sec", 0) or 0) + 1.0e-9 * float(
+                getattr(latest.header.stamp, "nanosec", 0) or 0
+            )
+            when_ns = getattr(when, "nanoseconds", None)
+            if stamp_s <= 0.0 or when_ns is None:
+                found = latest
+            else:
+                age = abs(float(when_ns) * 1.0e-9 - stamp_s)
+                if age <= max(tol, 0.25):
+                    found = latest
+        except Exception:
+            return None
+    if found is None:
         return None
     translation = found.transform.translation
     rotation = found.transform.rotation
+    qx, qy, qz, qw = float(rotation.x), float(rotation.y), float(rotation.z), float(rotation.w)
+    norm_sq = qx * qx + qy * qy + qz * qz + qw * qw
+    if not math.isfinite(norm_sq) or norm_sq < 1.0e-6:
+        return None
     yaw = math.atan2(
-        2.0 * (rotation.w * rotation.z + rotation.x * rotation.y),
-        1.0 - 2.0 * (rotation.y * rotation.y + rotation.z * rotation.z),
+        2.0 * (qw * qz + qx * qy),
+        1.0 - 2.0 * (qy * qy + qz * qz),
     )
-    return float(translation.x), float(translation.y), float(yaw)
+    tx, ty = float(translation.x), float(translation.y)
+    if not (math.isfinite(tx) and math.isfinite(ty) and math.isfinite(yaw)):
+        return None
+    return tx, ty, yaw
 
 
 def apply_obstacle_hook(obstacles, source=None):

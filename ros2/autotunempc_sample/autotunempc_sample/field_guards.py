@@ -136,14 +136,26 @@ class OdomWatchdog:
         recovery_ratio: float = 0.85,
         max_twist_jump: float = 8.0,
         spike_limit: int = 3,
+        max_pose_jump_m: float = 1.5,
+        max_speed_mps: float = 3.0,
+        position_axes: int = 2,
     ) -> None:
         self.timeout_s = max(1.0e-3, float(timeout_s))
         self.recovery_samples = max(1, int(recovery_samples))
         self.recovery_ratio = min(0.95, max(0.25, float(recovery_ratio)))
         self.max_twist_jump = max(0.5, float(max_twist_jump))
         self.spike_limit = max(1, int(spike_limit))
+        self.max_pose_jump_m = max(0.25, float(max_pose_jump_m))
+        self.max_speed_mps = max(0.5, float(max_speed_mps))
+        self.position_axes = max(1, int(position_axes))
         self.last_valid_s: float | None = None
+        self.last_pose: np.ndarray | None = None
         self.last_twist: np.ndarray | None = None
+        self._candidate_pose: np.ndarray | None = None
+        self._candidate_time_s: float | None = None
+        self._candidate_streak: int = 0
+        self.relocalized: bool = False
+        self.teleport_events: int = 0
         self.seen_once: bool = False
         self.timed_out: bool = True
         self.degraded: bool = False
@@ -151,13 +163,25 @@ class OdomWatchdog:
         self.recovery_streak: int = 0
         self.timeout_events: int = 0
 
+    def consume_relocalized(self) -> bool:
+        flag = bool(self.relocalized)
+        self.relocalized = False
+        return flag
+
     def on_odom(self, now: float, pose_values, twist_values=None) -> bool:
+        try:
+            now_f = float(now)
+        except (TypeError, ValueError):
+            return self._record_bad()
+        if not math.isfinite(now_f):
+            return self._record_bad()
         try:
             pose = np.asarray(pose_values, dtype=float).reshape(-1)
         except (TypeError, ValueError):
             pose = np.array([math.nan])
         if pose.size == 0 or not np.all(np.isfinite(pose)):
             return self._record_bad()
+        twist = None
         if twist_values is not None:
             try:
                 twist = np.asarray(twist_values, dtype=float).reshape(-1)
@@ -171,9 +195,56 @@ class OdomWatchdog:
                 and float(np.linalg.norm(twist - self.last_twist)) > self.max_twist_jump
             ):
                 return self._record_bad()
+        pos_axes = min(self.position_axes, pose.size)
+        if self.last_pose is not None and self.last_pose.shape == pose.shape:
+            dt_gap = (now_f - float(self.last_valid_s)) if self.last_valid_s is not None else 0.0
+            dt_eff = max(0.0, dt_gap)
+            jump_limit = max(self.max_pose_jump_m, self.max_speed_mps * dt_eff + 0.5)
+            jump_dist = float(np.linalg.norm(pose[:pos_axes] - self.last_pose[:pos_axes]))
+            if jump_dist > jump_limit:
+                if self._candidate_pose is not None and self._candidate_pose.shape == pose.shape:
+                    cand_dt = (now_f - float(self._candidate_time_s)) if self._candidate_time_s is not None else 0.0
+                    cand_eff = max(0.0, cand_dt)
+                    cand_limit = max(self.max_pose_jump_m, self.max_speed_mps * cand_eff + 0.5)
+                    cand_dist = float(np.linalg.norm(pose[:pos_axes] - self._candidate_pose[:pos_axes]))
+                    cand_gap_ok = (self._candidate_time_s is None) or (
+                        0.0 <= cand_dt <= self.timeout_s * self.recovery_ratio
+                    )
+                    if cand_dist <= cand_limit and cand_gap_ok:
+                        self._candidate_streak += 1
+                        self._candidate_pose = pose.copy()
+                        self._candidate_time_s = now_f
+                    else:
+                        self._candidate_pose = pose.copy()
+                        self._candidate_time_s = now_f
+                        self._candidate_streak = 1
+                else:
+                    self.teleport_events += 1
+                    self._candidate_pose = pose.copy()
+                    self._candidate_time_s = now_f
+                    self._candidate_streak = 1
+                if self._candidate_streak >= self.recovery_samples + 1:
+                    self.last_pose = pose.copy()
+                    self.last_valid_s = now_f
+                    if twist is not None:
+                        self.last_twist = twist.copy()
+                    self._candidate_pose = None
+                    self._candidate_time_s = None
+                    self._candidate_streak = 0
+                    self.consecutive_bad = 0
+                    self.timed_out = False
+                    self.degraded = False
+                    self.recovery_streak = self.recovery_samples
+                    self.relocalized = True
+                    return True
+                return self._record_bad()
+        self._candidate_pose = None
+        self._candidate_time_s = None
+        self._candidate_streak = 0
+        if twist is not None:
             self.last_twist = twist.copy()
+        self.last_pose = pose.copy()
         self.consecutive_bad = 0
-        now_f = float(now)
         prev_valid = self.last_valid_s
         self.last_valid_s = now_f
         if not self.seen_once:
@@ -183,7 +254,7 @@ class OdomWatchdog:
             self.recovery_streak = self.recovery_samples
             return True
         if self.timed_out:
-            gap_ok = (prev_valid is None) or ((now_f - prev_valid) <= self.timeout_s * self.recovery_ratio)
+            gap_ok = (prev_valid is None) or (0.0 <= (now_f - prev_valid) <= self.timeout_s * self.recovery_ratio)
             self.recovery_streak = (self.recovery_streak + 1) if gap_ok else 1
             if self.recovery_streak >= self.recovery_samples:
                 self.timed_out = False
@@ -230,7 +301,12 @@ class OdomWatchdog:
 
     def reset(self) -> None:
         self.last_valid_s = None
+        self.last_pose = None
         self.last_twist = None
+        self._candidate_pose = None
+        self._candidate_time_s = None
+        self._candidate_streak = 0
+        self.relocalized = False
         self.seen_once = False
         self.timed_out = True
         self.degraded = False

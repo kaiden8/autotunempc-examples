@@ -137,18 +137,51 @@ class DisturbanceObserver:
     def reset(self) -> None:
         self.d_hat[:] = 0.0
 
-    def residual(self, previous_state, previous_command, measured) -> np.ndarray:
-        predicted = np.asarray(
-            self.model.step(previous_state, previous_command, self._load),
-            dtype=float,
-        ).reshape(self.model.n_state)
+    def residual(self, previous_state, previous_command, measured, *, elapsed_s: float | None = None) -> np.ndarray:
+        dt_model = max(float(getattr(self.model, "dt", 0.1) or 0.1), 1.0e-6)
+        if elapsed_s is None:
+            predicted = np.asarray(
+                self.model.step(previous_state, previous_command, self._load),
+                dtype=float,
+            ).reshape(self.model.n_state)
+            error = np.asarray(measured, dtype=float).reshape(self.model.n_state) - predicted
+            if self.heading is not None:
+                error[self.heading] = _wrap_angle(float(error[self.heading]))
+            return error
+        ratio = float(elapsed_s) / dt_model
+        nearest = round(ratio)
+        if nearest >= 1 and abs(ratio - nearest) <= 0.05:
+            ratio = float(nearest)
+        whole = int(np.floor(ratio))
+        frac = ratio - float(whole)
+        predicted = np.asarray(previous_state, dtype=float).reshape(self.model.n_state).copy()
+        for _ in range(max(0, whole)):
+            predicted = np.asarray(
+                self.model.step(predicted, previous_command, self._load),
+                dtype=float,
+            ).reshape(self.model.n_state)
+            if self.heading is not None:
+                predicted[self.heading] = _wrap_angle(float(predicted[self.heading]))
+        if frac > 1.0e-6:
+            nxt = np.asarray(
+                self.model.step(predicted, previous_command, self._load),
+                dtype=float,
+            ).reshape(self.model.n_state)
+            delta = nxt - predicted
+            if self.heading is not None:
+                delta[self.heading] = _wrap_angle(float(delta[self.heading]))
+            predicted = predicted + frac * delta
+            if self.heading is not None:
+                predicted[self.heading] = _wrap_angle(float(predicted[self.heading]))
         error = np.asarray(measured, dtype=float).reshape(self.model.n_state) - predicted
         if self.heading is not None:
             error[self.heading] = _wrap_angle(float(error[self.heading]))
+        if ratio > 1.0e-6:
+            error = error / ratio
         return error
 
-    def update(self, previous_state, previous_command, measured) -> np.ndarray:
-        error = self.residual(previous_state, previous_command, measured)
+    def update(self, previous_state, previous_command, measured, *, elapsed_s: float | None = None) -> np.ndarray:
+        error = self.residual(previous_state, previous_command, measured, elapsed_s=elapsed_s)
         self.d_hat = filter_disturbance_estimate(
             self.d_hat, error, self.gain, self.limit, self.lpf_alpha, self.d_hat_max
         )
@@ -197,6 +230,11 @@ class OffsetFreePredictor:
         )
         self._previous_state = None
         self._applied = None
+        self._accum_s: float = 0.0
+        self._u_accum = np.zeros(model.n_input, dtype=float)
+        self._u_weight: float = 0.0
+        self._delay_due: int = 0
+        self._using_elapsed: bool = False
 
     def reset(self) -> None:
         self.delay.reset()
@@ -204,13 +242,55 @@ class OffsetFreePredictor:
             self.observer.reset()
         self._previous_state = None
         self._applied = None
+        self._accum_s = 0.0
+        self._u_accum[:] = 0.0
+        self._u_weight = 0.0
+        self._delay_due = 0
+        self._using_elapsed = False
 
-    def correct(self, measured, nominal_disturbance=None):
+    def correct(self, measured, nominal_disturbance=None, *, elapsed_s: float | None = None):
         """Return ``(x_pred, u_prev, d_hat)`` for the upcoming solve."""
 
         state = np.asarray(measured, dtype=float).reshape(self.model.n_state)
-        if self.observer is not None and self._previous_state is not None and self._applied is not None:
-            self.observer.update(self._previous_state, self._applied, state)
+        if elapsed_s is None:
+            self._using_elapsed = False
+            if self.observer is not None and self._previous_state is not None and self._applied is not None:
+                self.observer.update(self._previous_state, self._applied, state)
+        else:
+            self._using_elapsed = True
+            dt_model = max(float(getattr(self.model, "dt", 0.1) or 0.1), 1.0e-6)
+            step_s = float(elapsed_s)
+            if (
+                self._previous_state is not None
+                and self._applied is not None
+                and np.isfinite(step_s)
+                and step_s > 0.0
+            ):
+                if step_s > 10.0 * dt_model:
+                    self._previous_state = state.copy()
+                    self._accum_s = 0.0
+                    self._u_accum[:] = 0.0
+                    self._u_weight = 0.0
+                    self._delay_due = 0
+                else:
+                    self._accum_s += step_s
+                    self._u_accum += self._applied * step_s
+                    self._u_weight += step_s
+                    if self._accum_s >= 0.85 * dt_model:
+                        u_eff = self._u_accum / max(self._u_weight, 1.0e-9)
+                        if self.observer is not None:
+                            self.observer.update(
+                                self._previous_state,
+                                u_eff,
+                                state,
+                                elapsed_s=self._accum_s,
+                            )
+                        steps_elapsed = max(1, int(round(self._accum_s / dt_model)))
+                        self._delay_due = steps_elapsed
+                        self._previous_state = state.copy()
+                        self._accum_s = 0.0
+                        self._u_accum[:] = 0.0
+                        self._u_weight = 0.0
         predicted, previous = self.delay.predict(state, nominal_disturbance)
         if self.observer is None:
             bias = np.zeros(self.model.n_state)
@@ -221,6 +301,25 @@ class OffsetFreePredictor:
     def push(self, measured, applied, issued=None) -> None:
         """Remember the command the plant just received, and queue the one just solved."""
 
-        self._previous_state = np.asarray(measured, dtype=float).reshape(self.model.n_state).copy()
-        self._applied = np.asarray(applied, dtype=float).reshape(self.model.n_input).copy()
-        self.delay.push(self._applied if issued is None else issued)
+        state_arr = np.asarray(measured, dtype=float).reshape(self.model.n_state).copy()
+        applied_arr = np.asarray(applied, dtype=float).reshape(self.model.n_input).copy()
+        queued = applied_arr if issued is None else np.asarray(issued, dtype=float).reshape(self.model.n_input).copy()
+        if not self._using_elapsed:
+            self._previous_state = state_arr
+            self._applied = applied_arr
+            self.delay.push(queued)
+            return
+        first_push = self._previous_state is None
+        if first_push:
+            self._previous_state = state_arr
+            self._accum_s = 0.0
+            self._u_accum[:] = 0.0
+            self._u_weight = 0.0
+        self._applied = applied_arr
+        if first_push:
+            self.delay.push(queued)
+        elif self._delay_due > 0:
+            count = min(self._delay_due, max(1, self.delay_steps))
+            for _ in range(count):
+                self.delay.push(queued)
+            self._delay_due = 0

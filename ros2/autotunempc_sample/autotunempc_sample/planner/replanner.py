@@ -43,15 +43,19 @@ def stage_halfspaces(corridors, samples, obstacles, reach: float, dim: int, tube
         bound = np.concatenate((hi, -lo))
         tangent_a = []
         tangent_b = []
+        ranked = []
         for item in obstacles or []:
-            if len(tangent_a) >= 4:
-                break
             speed = np.array([float(item.get("vx", 0.0) or 0.0), float(item.get("vy", 0.0) or 0.0)], dtype=float)
             center = np.array([float(item["x"]), float(item["y"])], dtype=float) + speed * float(stage) * float(dt)
+            obs_r = float(item.get("radius", 0.0)) + float(item.get("margin", 0.0))
+            clearance = float(np.linalg.norm(ref[:2] - center)) - obs_r
+            ranked.append((clearance, center, obs_r))
+        ranked.sort(key=lambda entry: entry[0])
+        for _clr, center, obs_r in ranked[:4]:
             delta = ref[:2] - center
             length = float(np.linalg.norm(delta))
             normal = np.array([1.0, 0.0]) if length < 1.0e-6 else delta / length
-            radius = float(item.get("radius", 0.0)) + float(item.get("margin", 0.0)) + float(reach)
+            radius = obs_r + float(reach)
             row = np.zeros(dim)
             row[:2] = -normal
             tangent_a.append(row)
@@ -185,7 +189,20 @@ class ReplanLoop:
             self.blocked = False
         else:
             inflation = float(plan_kwargs.get("inflation_m", 0.0) or 0.0)
-            self.blocked = self.tail is None or self.tail_invalid(0, obstacles, inflation)
+            if inflation <= 0.0:
+                try:
+                    inflation = float(footprint_for(model).inflation_m)
+                except Exception:
+                    inflation = 0.0
+            reason_l = str(result.reason or "").lower()
+            fatal_reason = ("goal inside inflated obstacle" in reason_l) or ("start inside inflated obstacle" in reason_l)
+            dt_val = float(getattr(model, "dt", 0.0) or 0.0)
+            self.blocked = (
+                fatal_reason
+                or self.tail is None
+                or self.tail_invalid(step, obstacles, inflation, dt=dt_val)
+                or self.tail_invalid(0, obstacles, inflation, dt=dt_val)
+            )
         return result
 
     def telemetry(self) -> dict:

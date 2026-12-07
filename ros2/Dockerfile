@@ -4,12 +4,13 @@ SHELL ["/bin/bash", "-c"]
 ENV DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
+      build-essential \
       python3-pip \
       ros-humble-robot-state-publisher \
       ros-humble-rviz2 \
     && rm -rf /var/lib/apt/lists/* \
-    && python3 -m pip install --no-cache-dir  \
-      pytest numpy scipy casadi
+    && python3 -m pip install --no-cache-dir \
+      pytest "numpy<2" scipy casadi
 
 WORKDIR /ws
 COPY ros2/autotunempc_sample /ws/src/autotunempc_sample

@@ -1322,6 +1322,50 @@ def plan_se2(
         result = _finish("se2_hybrid_astar", np.vstack(states), np.vstack(commands), scene, footprint.inflation_m, started)
         result.t_ref = np.arange(len(states)) * float(model.dt)
         return result
+    # Pure in-place pivot for differential-drive / skid-steer when already within XY tolerance.
+    # AckermannModel explicitly excluded (cannot pivot at v=0).
+    xy_dist = math.hypot(float(goal[0] - start[0]), float(goal[1] - start[1]))
+    if (
+        xy_dist < position_tol
+        and _plant(model) in ("UnicycleKinematicModel", "IcrSkidSteerModel")
+        and int(model.n_input) >= 2
+        and float(dynamics.limits["u_min"][0]) <= 0.0 <= float(dynamics.limits["u_max"][0])
+    ):
+        lim = dynamics.limits
+        dt_val = max(float(model.dt), 1.0e-3)
+        w_min = float(lim["u_min"][1])
+        w_max = float(lim["u_max"][1])
+        dw_max = max(abs(float(lim["du_min"][1])), abs(float(lim["du_max"][1])), 0.1)
+        current = start.copy()
+        prev_u = _initial_input(model, lim)
+        states = [current.copy()]
+        commands = []
+        pivot_ok = True
+        for _ in range(int(max_steps)):
+            err_yaw = _wrap(float(goal[2]) - float(current[2]))
+            if abs(err_yaw) <= min(heading_tol * 0.5, 0.03) and abs(float(prev_u[1])) <= 0.05:
+                break
+            # Brake cleanly into target yaw using discrete stopping distance w^2 / (2 * a_w).
+            a_w = dw_max / dt_val
+            w_brake = math.sqrt(max(0.0, 2.0 * a_w * abs(err_yaw)))
+            w_des = math.copysign(min(abs(err_yaw) / dt_val, w_brake, w_max if err_yaw >= 0.0 else abs(w_min)), err_yaw)
+            raw = np.zeros(int(model.n_input), dtype=float)
+            raw[0] = 0.0
+            raw[1] = float(np.clip(w_des, w_min, w_max))
+            applied, nxt = dynamics.step(current, raw, prev_u)
+            if bool(scene.hits_poses(nxt[:2].reshape(1, 2), np.array([float(nxt[2])]))[0]):
+                pivot_ok = False
+                break
+            commands.append(applied)
+            states.append(nxt)
+            prev_u = applied
+            current = nxt
+        if pivot_ok and commands and _pose_close(current, goal, position_tol, heading_tol):
+            replayed = _replay_commands(model, dynamics, start, commands)
+            if scene.min_clearance(replayed[:, :2], replayed[:, 2]) >= -1.0e-6:
+                result = _finish("se2_hybrid_astar", replayed, np.vstack(commands), scene, footprint.inflation_m, started)
+                result.t_ref = np.arange(len(replayed)) * float(model.dt)
+                return result
     limits = dynamics.limits
     radius = _turning_radius(model, limits)
     tracked = None

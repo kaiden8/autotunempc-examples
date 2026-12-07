@@ -18,7 +18,16 @@ def main():
         Marker = None
         MarkerArray = None
 
-    from autotunempc_sample.mpc_node import HOVER_SAFE, N_SAFE, NX, SAFE_CORRIDORS, SAFE_DIM, horizon
+    from autotunempc_sample.mpc_node import (
+        HOVER_SAFE,
+        N_SAFE,
+        NX,
+        SAFE_CORRIDORS,
+        SAFE_DIM,
+        _sensor_data_qos,
+        _stamp_seconds,
+        horizon,
+    )
     from autotunempc_sample.planner.replanner import ReplanLoop
     from autotunempc_sample.planner_runtime import (
         disks_from_costmap,
@@ -79,6 +88,7 @@ def main():
             self.declare_parameter("replan_period_s", 0.25)
             self.declare_parameter("replan_tube_m", 0.55)
             self.declare_parameter("odom_topic", "/odom")
+            self.declare_parameter("odom_qos", "sensor_data")
             self.declare_parameter("goal_topic", "/goal_pose")
             self.declare_parameter("obstacle_topic", "/obstacles")
             self.declare_parameter("costmap_topic", "")
@@ -125,7 +135,12 @@ def main():
                 self._listener = tf2_ros.TransformListener(self._buffer, self)
             except Exception:
                 self._buffer = None
-            self.create_subscription(Odometry, str(self.get_parameter("odom_topic").value), self._on_odom, 10)
+            self.create_subscription(
+                Odometry,
+                str(self.get_parameter("odom_topic").value),
+                self._on_odom,
+                _sensor_data_qos(self.get_parameter("odom_qos").value),
+            )
             self.create_subscription(PoseStamped, str(self.get_parameter("goal_topic").value), self._on_goal, 10)
             self.create_subscription(PoseArray, str(self.get_parameter("obstacle_topic").value), self._on_obstacles, 10)
             self.create_subscription(Float64, str(self.get_parameter("corridor_width_topic").value), self._on_corridor_width, 10)
@@ -150,26 +165,46 @@ def main():
             self.create_timer(period, self._on_timer)
 
         def _on_odom(self, msg):
-            self._seen = self.get_clock().now().nanoseconds * 1.0e-9
-            if NX >= 1:
-                self._state[0] = float(msg.pose.pose.position.x)
-            if NX >= 2:
-                self._state[1] = float(msg.pose.pose.position.y)
+            px = float(msg.pose.pose.position.x)
+            py = float(msg.pose.pose.position.y)
+            if not (math.isfinite(px) and math.isfinite(py)):
+                self.get_logger().warning("planner rejected non-finite /odom position", throttle_duration_sec=1.0)
+                return
             if HOVER_SAFE and NX >= 6:
-                self._state[2] = float(msg.pose.pose.position.z)
-                self._state[3] = float(msg.twist.twist.linear.x)
-                self._state[4] = float(msg.twist.twist.linear.y)
-                self._state[5] = float(msg.twist.twist.linear.z)
-            elif NX >= 3:
-                self._state[2] = _yaw(msg.pose.pose.orientation)
+                vals = [
+                    px,
+                    py,
+                    float(msg.pose.pose.position.z),
+                    float(msg.twist.twist.linear.x),
+                    float(msg.twist.twist.linear.y),
+                    float(msg.twist.twist.linear.z),
+                ]
+                if not all(math.isfinite(v) for v in vals):
+                    self.get_logger().warning("planner rejected non-finite /odom sample", throttle_duration_sec=1.0)
+                    return
+                for idx, val in enumerate(vals):
+                    self._state[idx] = val
+            else:
+                if NX >= 3:
+                    yaw = _yaw(msg.pose.pose.orientation)
+                    if not math.isfinite(yaw):
+                        self.get_logger().warning("planner rejected invalid /odom quaternion", throttle_duration_sec=1.0)
+                        return
+                    self._state[2] = yaw
+                if NX >= 1:
+                    self._state[0] = px
+                if NX >= 2:
+                    self._state[1] = py
+            stamped = _stamp_seconds(msg.header.stamp)
+            self._seen = stamped if stamped > 0.0 else (self.get_clock().now().nanoseconds * 1.0e-9)
 
-        def _into_odom(self, x, y, frame_id):
-            from autotunempc_sample.planner_runtime import try_lookup_planar, apply_planar
+        def _lookup_into_odom(self, frame_id):
+            from autotunempc_sample.planner_runtime import try_lookup_planar
 
             target = str(self.get_parameter("odom_frame").value) or "odom"
-            source = str(frame_id or "")
+            source = str(frame_id or "").strip()
             if not source or source == target:
-                return float(x), float(y)
+                return True, None
             delta = try_lookup_planar(
                 self._buffer,
                 target,
@@ -178,9 +213,23 @@ def main():
                 float(self.get_parameter("transform_tolerance").value),
             )
             if delta is None:
-                return float(x), float(y)
-            moved_x, moved_y, _yaw = apply_planar(float(x), float(y), 0.0, delta)
-            return moved_x, moved_y
+                self.get_logger().warning(
+                    "TF %s -> %s unavailable; rejecting message" % (source, target),
+                    throttle_duration_sec=1.0,
+                )
+                return False, None
+            return True, delta
+
+        def _into_odom(self, x, y, yaw, frame_id):
+            from autotunempc_sample.planner_runtime import apply_planar
+
+            ok, delta = self._lookup_into_odom(frame_id)
+            if not ok:
+                return False, float(x), float(y), float(yaw)
+            if delta is None:
+                return True, float(x), float(y), float(yaw)
+            moved_x, moved_y, moved_yaw = apply_planar(float(x), float(y), float(yaw), delta)
+            return True, moved_x, moved_y, moved_yaw
 
         def _clear_visuals(self):
             empty = Path()
@@ -190,10 +239,22 @@ def main():
             self._publish_corridor_markers(None, [])
 
         def _on_goal(self, msg):
+            px = float(msg.pose.position.x)
+            py = float(msg.pose.position.y)
+            goal_yaw = _yaw(msg.pose.orientation)
+            if not (math.isfinite(px) and math.isfinite(py) and math.isfinite(goal_yaw)):
+                self.get_logger().warning("planner rejected non-finite /goal_pose", throttle_duration_sec=1.0)
+                return
             frame = str(getattr(getattr(msg, "header", None), "frame_id", "") or "")
-            x, y = self._into_odom(msg.pose.position.x, msg.pose.position.y, frame)
+            ok, x, y, yaw = self._into_odom(px, py, goal_yaw, frame)
+            if not ok:
+                return
             msg.pose.position.x = x
             msg.pose.position.y = y
+            msg.pose.orientation.x = 0.0
+            msg.pose.orientation.y = 0.0
+            msg.pose.orientation.z = float(math.sin(0.5 * yaw))
+            msg.pose.orientation.w = float(math.cos(0.5 * yaw))
             self._goal = reference_from_pose(self._state, msg.pose)
             self._goal_start = np.array(self._state, dtype=float, copy=True)
             self._loop.tail = None
@@ -348,9 +409,29 @@ def main():
                 self._marker_pub.publish(array)
 
         def _on_obstacles(self, msg):
-            from autotunempc_sample.planner_runtime import apply_obstacle_hook
+            from autotunempc_sample.planner_runtime import apply_obstacle_hook, apply_planar
 
-            self._obstacles = apply_obstacle_hook(obstacles_from_poses(msg.poses), msg)
+            frame = str(getattr(getattr(msg, "header", None), "frame_id", "") or "")
+            ok, delta = self._lookup_into_odom(frame)
+            if not ok:
+                return
+            items = obstacles_from_poses(msg.poses)
+            if delta is not None:
+                c_y, s_y = math.cos(float(delta[2])), math.sin(float(delta[2]))
+                transformed = []
+                for item in items:
+                    copy_item = dict(item)
+                    ox, oy, _ = apply_planar(float(item.get("x", 0.0)), float(item.get("y", 0.0)), 0.0, delta)
+                    copy_item["x"] = ox
+                    copy_item["y"] = oy
+                    if "vx" in item or "vy" in item:
+                        vx = float(item.get("vx", 0.0))
+                        vy = float(item.get("vy", 0.0))
+                        copy_item["vx"] = c_y * vx - s_y * vy
+                        copy_item["vy"] = s_y * vx + c_y * vy
+                    transformed.append(copy_item)
+                items = transformed
+            self._obstacles = apply_obstacle_hook(items, msg)
             self._publish_obstacle_markers()
             if self._goal is not None and self._seen is not None and not self._busy:
                 self._on_timer()
@@ -364,19 +445,31 @@ def main():
                 self._publish_obstacle_markers()
 
         def _on_costmap(self, msg):
-            from autotunempc_sample.planner_runtime import apply_obstacle_hook
+            from autotunempc_sample.planner_runtime import apply_obstacle_hook, apply_planar
 
             info = msg.info
             frame = str(getattr(getattr(msg, "header", None), "frame_id", "") or "")
-            origin_x, origin_y = self._into_odom(info.origin.position.x, info.origin.position.y, frame)
-            disks = disks_from_costmap(
+            ok, delta = self._lookup_into_odom(frame)
+            if not ok:
+                return
+            origin_yaw = _yaw(info.origin.orientation)
+            if not math.isfinite(origin_yaw):
+                origin_yaw = 0.0
+            local_disks = disks_from_costmap(
                 list(msg.data),
                 info.width,
                 info.height,
                 info.resolution,
-                origin_x,
-                origin_y,
+                0.0,
+                0.0,
             )
+            disks = []
+            origin_delta = (float(info.origin.position.x), float(info.origin.position.y), float(origin_yaw))
+            for item in local_disks:
+                wx, wy, _ = apply_planar(item["x"], item["y"], 0.0, origin_delta)
+                if delta is not None:
+                    wx, wy, _ = apply_planar(wx, wy, 0.0, delta)
+                disks.append({"x": wx, "y": wy, "radius": item["radius"]})
             self._obstacles = apply_obstacle_hook(disks, msg)
             self._publish_obstacle_markers()
 
@@ -548,9 +641,14 @@ def main():
                 self._busy = False
 
     def _yaw(quat):
-        return __import__("math").atan2(
-            2.0 * (quat.w * quat.z + quat.x * quat.y),
-            1.0 - 2.0 * (quat.y * quat.y + quat.z * quat.z),
+        m = __import__("math")
+        qx, qy, qz, qw = float(quat.x), float(quat.y), float(quat.z), float(quat.w)
+        norm_sq = qx * qx + qy * qy + qz * qz + qw * qw
+        if not m.isfinite(norm_sq) or norm_sq < 1.0e-6:
+            return m.nan
+        return m.atan2(
+            2.0 * (qw * qz + qx * qy),
+            1.0 - 2.0 * (qy * qy + qz * qz),
         )
 
     rclpy.init()
