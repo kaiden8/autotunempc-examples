@@ -1,6 +1,6 @@
 mpc_controller:
   ros__parameters:
-    engine_commit: "deee3f19e73f3d25d3e517737243fcad028d2bb5"
+    engine_commit: "5d620a255211cdef8fb07c847435e37b59c60129"
     plant: "UnicycleKinematicModel"
     dt: 0.1
     horizon: 12
@@ -16,7 +16,7 @@ mpc_controller:
     d_hat_lpf_alpha: 0.0
     d_hat_max: 0.0
     transport_delay_s: 0.0
-    goal_pos_tol: 0.05
+    goal_pos_tol: 0.035
     goal_yaw_tol: 0.08
     goal_reengage_factor: 1.5
     corridor_half_width: 0.0

@@ -1558,6 +1558,15 @@ def _pose_into(state, reference, pose):
 
 def main():
     rclpy, Twist, Odometry, Path, PoseStamped = _load_ros()
+    try:
+        from geometry_msgs.msg import Point as _Point
+        from std_msgs.msg import String as _String
+        from visualization_msgs.msg import Marker as _Marker, MarkerArray as _MarkerArray
+    except Exception:
+        _Point = None
+        _String = None
+        _Marker = None
+        _MarkerArray = None
 
     class MpcNode(rclpy.node.Node):
         """/odom and /plan in, /cmd_vel out. Stale odometry publishes zeros."""
@@ -1583,7 +1592,7 @@ def main():
             self.declare_parameter("d_hat_lpf_alpha", 0.0)
             self.declare_parameter("d_hat_max", 0.0)
             self.declare_parameter("transport_delay_s", 0.0)
-            self.declare_parameter("goal_pos_tol", 0.05)
+            self.declare_parameter("goal_pos_tol", 0.035)
             self.declare_parameter("goal_yaw_tol", 0.08)
             self.declare_parameter("goal_reengage_factor", 1.5)
             self._limit = float(self.get_parameter("odom_timeout_s").value)
@@ -1662,12 +1671,19 @@ def main():
             self.create_subscription(Path, str(self.get_parameter("path_topic").value), self._on_path, 10)
             self.create_subscription(PoseStamped, "/goal_pose", self._on_goal, 10)
             self.create_subscription(Path, "/mpc/planned_path", self._on_planned, 10)
-            from std_msgs.msg import Bool, Float64MultiArray
+            from std_msgs.msg import Bool, Float64, Float64MultiArray
             self.create_subscription(Bool, "/mpc/plan_ok", self._on_plan_ok, 10)
             if SAFE_CORRIDORS:
                 self.create_subscription(Float64MultiArray, "/mpc/corridors", self._on_corridors, 10)
             self._path_poses = []
             self._plan_ok = True
+            self._trail_pts = []
+            self._last_prediction = None
+            self._last_bias = np.zeros(NX)
+            self._solve_ms_ema = None
+            self._scenario_name = "LIVE MPC"
+            if _String is not None:
+                self.create_subscription(_String, "/mpc/scenario_name", self._on_scenario_name, 10)
             topic = str(self.get_parameter("cmd_vel_topic").value)
             if self._stamped:
                 from geometry_msgs.msg import TwistStamped
@@ -1677,6 +1693,11 @@ def main():
                 self._stamp_type = None
                 self._cmd = self.create_publisher(Twist, topic, 10)
             self._horizon_pub = self.create_publisher(Path, "/mpc/horizon", 10)
+            self._visuals_pub = (
+                self.create_publisher(_MarkerArray, "/mpc/visuals", 10)
+                if _MarkerArray is not None
+                else None
+            )
             if HOVER_SAFE:
                 from geometry_msgs.msg import AccelStamped
                 self._accel = self.create_publisher(AccelStamped, str(self.get_parameter("accel_topic").value), 10)
@@ -1767,6 +1788,12 @@ def main():
                 self._x[3] = float(filtered[0])
                 self._x[4] = float(filtered[1])
                 self._x[5] = float(filtered[2])
+            if NX >= 2:
+                px, py = float(self._x[0]), float(self._x[1])
+                if not self._trail_pts or math.hypot(px - self._trail_pts[-1][0], py - self._trail_pts[-1][1]) >= 0.03:
+                    self._trail_pts.append((px, py))
+                    if len(self._trail_pts) > 600:
+                        self._trail_pts = self._trail_pts[-600:]
 
         def _clock_s(self):
             # Node clock follows use_sim_time. time.monotonic() does not.
@@ -1797,6 +1824,12 @@ def main():
                 self._x[3] = float(filtered[0])
                 self._x[4] = float(filtered[1])
                 self._x[5] = float(filtered[2])
+            if NX >= 2:
+                px, py = float(self._x[0]), float(self._x[1])
+                if not self._trail_pts or math.hypot(px - self._trail_pts[-1][0], py - self._trail_pts[-1][1]) >= 0.03:
+                    self._trail_pts.append((px, py))
+                    if len(self._trail_pts) > 600:
+                        self._trail_pts = self._trail_pts[-600:]
 
         def _on_px4(self, msg):
             # PX4 stamps microseconds on the system clock. Receipt time on the
@@ -1811,11 +1844,20 @@ def main():
                 return
             self._x_ref = self._goal_reference(msg.poses[-1].pose)
 
+        def _on_scenario_name(self, msg):
+            label = str(getattr(msg, "data", "") or "").strip()
+            if label:
+                self._scenario_name = label
+
         def _on_planned(self, msg):
             self._path_poses = list(msg.poses)
 
         def _on_plan_ok(self, msg):
             self._plan_ok = bool(msg.data)
+            if not self._plan_ok:
+                self._last_prediction = None
+                self._publish_horizon(None)
+                self._publish_visuals()
 
         def _on_corridors(self, msg):
             if not SAFE_CORRIDORS:
@@ -1830,6 +1872,12 @@ def main():
 
         def _on_goal(self, msg):
             self._x_ref = self._goal_reference(msg.pose)
+            self._path_poses = []
+            self._goal_latched = False
+            self._last_prediction = None
+            self._trail_pts = [(float(self._x[0]), float(self._x[1]))] if NX >= 2 else []
+            self._publish_horizon(None)
+            self._publish_visuals()
 
         def _terminal_reference(self):
             if not self._path_poses:
@@ -1840,6 +1888,32 @@ def main():
                 return unwrap_reference(self._x, self._x_ref)
             return end_ref
 
+        def _terminal_blended_yaw(self, state0, terminal):
+            """Smoothly blend heading from goal bearing to goal_yaw near the goal."""
+
+            if (
+                PLANT_ID not in ("unicycle_kinematics", "icr_skid_steer")
+                or int(HEADING_INDEX) < 0
+                or NX < 3
+                or NU < 2
+                or float(np.asarray(u_min, dtype=float).reshape(NU)[0]) < -1.0e-6
+            ):
+                return None
+            dx_g = float(terminal[0] - state0[0])
+            dy_g = float(terminal[1] - state0[1])
+            pos_err = math.hypot(dx_g, dy_g)
+            pos_gate = max(0.03, float(self._goal_pos_tol))
+            if pos_err <= pos_gate:
+                return None
+            h_idx = int(HEADING_INDEX)
+            cur_yaw = float(state0[h_idx])
+            bearing = math.atan2(dy_g, dx_g)
+            b_err = (bearing - cur_yaw + math.pi) % (2.0 * math.pi) - math.pi
+            # Avoid backward pirouette if already within ~4.5 cm of the goal mark.
+            if abs(b_err) > 1.35 and pos_err < 0.045:
+                return None
+            return cur_yaw + b_err, b_err, pos_err
+
         def _reference_along_plan(self):
             if not self._path_poses:
                 return unwrap_reference(self._x, self._x_ref)
@@ -1849,13 +1923,49 @@ def main():
                 dx = float(pose.pose.position.x) - float(self._x[0])
                 dy = float(pose.pose.position.y) - float(self._x[1] if NX > 1 else 0.0)
                 distance = dx * dx + dy * dy
-                if distance < best_distance:
+                if distance <= best_distance + 1.0e-6:
                     best = index
                     best_distance = distance
             ahead = min(len(self._path_poses) - 1, best + max(1, int(horizon) // 3))
-            if ahead >= len(self._path_poses) - 1:
-                return self._terminal_reference()
-            return self._goal_reference(self._path_poses[ahead].pose)
+            terminal = np.array(self._terminal_reference(), dtype=float, copy=True)
+            ahead_pose = self._path_poses[ahead].pose
+            ahead_to_goal = (
+                math.hypot(
+                    float(ahead_pose.position.x) - float(terminal[0]),
+                    float(ahead_pose.position.y) - float(terminal[1]),
+                )
+                if NX >= 2
+                else 0.0
+            )
+            if ahead >= len(self._path_poses) - 1 or ahead_to_goal <= 0.10:
+                if (
+                    PLANT_ID in ("unicycle_kinematics", "icr_skid_steer")
+                    and int(HEADING_INDEX) >= 0
+                    and NX >= 3
+                    and NU >= 2
+                    and float(np.asarray(u_min, dtype=float).reshape(NU)[0]) >= -1.0e-6
+                ):
+                    dx_g = float(terminal[0] - self._x[0])
+                    dy_g = float(terminal[1] - self._x[1])
+                    pos_err = math.hypot(dx_g, dy_g)
+                    pos_gate = max(0.03, float(self._goal_pos_tol))
+                    if pos_err > pos_gate:
+                        h_idx = int(HEADING_INDEX)
+                        cur_yaw = float(self._x[h_idx])
+                        bearing = math.atan2(dy_g, dx_g)
+                        b_err = (bearing - cur_yaw + math.pi) % (2.0 * math.pi) - math.pi
+                        if abs(b_err) <= 1.25 or pos_err >= 0.045:
+                            terminal[h_idx] = cur_yaw + b_err
+                            if pos_err < 0.15:
+                                align_xy = max(0.0, min(1.0, (0.25 - abs(b_err)) / 0.18))
+                                terminal[0] = float(self._x[0]) + 0.65 * align_xy * dx_g
+                                terminal[1] = float(self._x[1]) + 0.65 * align_xy * dy_g
+                            elif pos_err < 0.35:
+                                align_xy = max(0.0, min(1.0, (0.55 - abs(b_err)) / 0.35))
+                                terminal[0] = float(self._x[0]) + align_xy * dx_g
+                                terminal[1] = float(self._x[1]) + align_xy * dy_g
+                return terminal
+            return self._goal_reference(ahead_pose)
 
         def _build_horizon_window(self, state0):
             if len(self._path_poses) < 2:
@@ -1867,7 +1977,7 @@ def main():
                 dx = float(pose.pose.position.x) - float(state0[0])
                 dy = float(pose.pose.position.y) - float(state0[1] if NX > 1 else 0.0)
                 distance = dx * dx + dy * dy
-                if distance < best_distance:
+                if distance <= best_distance + 1.0e-6:
                     best = index
                     best_distance = distance
             terminal = self._terminal_reference()
@@ -1914,54 +2024,242 @@ def main():
                         else:
                             cmd[1] = yaw_rate
                     input_rows[knot] = np.clip(cmd, low, high)
-            # Nonholonomic forward-only terminal KKT recovery: if at path tail with
-            # residual position error > goal_pos_tol, aim heading along goal bearing
-            # instead of locking onto goal_yaw with a pure lateral offset.
-            if (
-                PLANT_ID in ("unicycle_kinematics", "icr_skid_steer")
-                and int(HEADING_INDEX) >= 0
-                and NX >= 3
-                and NU >= 2
-                and float(np.asarray(u_min, dtype=float).reshape(NU)[0]) >= -1.0e-6
-                and best >= n_poses - 3
-            ):
-                dx_g = float(terminal[0] - state0[0])
-                dy_g = float(terminal[1] - state0[1])
-                pos_err = math.hypot(dx_g, dy_g)
-                pos_gate = max(0.05, float(self._goal_pos_tol))
-                if pos_err > pos_gate:
+            # Pure bearing alignment during final XY closure, then clean in-place yaw finish.
+            end_gap = (
+                math.hypot(float(state_rows[-1, 0] - terminal[0]), float(state_rows[-1, 1] - terminal[1]))
+                if NX >= 2
+                else 0.0
+            )
+            cur_gap = (
+                math.hypot(float(state0[0] - terminal[0]), float(state0[1] - terminal[1]))
+                if NX >= 2
+                else 0.0
+            )
+            if best >= max(0, n_poses - 4) or (end_gap <= 0.06 and cur_gap <= 0.22):
+                blended = self._terminal_blended_yaw(state0, terminal)
+                if blended is not None:
+                    target_yaw, b_err, pos_err = blended
                     h_idx = int(HEADING_INDEX)
-                    bearing = math.atan2(dy_g, dx_g)
-                    cur_yaw = float(state0[h_idx])
-                    b_err = (bearing - cur_yaw + math.pi) % (2.0 * math.pi) - math.pi
-                    target_yaw = cur_yaw + b_err
                     low = np.asarray(u_min, dtype=float).reshape(NU)
                     high = np.asarray(u_max, dtype=float).reshape(NU)
+                    align_xy = max(0.0, min(1.0, (0.70 - abs(b_err)) / 0.40)) if pos_err < 0.35 else 1.0
+                    tx = float(state0[0]) + align_xy * float(terminal[0] - state0[0])
+                    ty = float(state0[1]) + align_xy * float(terminal[1] - state0[1])
+                    state_rows[:, 0] = tx
+                    state_rows[:, 1] = ty
                     state_rows[:, h_idx] = target_yaw
-                    v_ff = 0.0 if abs(b_err) > 0.35 else min(0.35, pos_err / max(float(dt) * 4.0, 0.1))
+                    v_ff = min(0.55, pos_err / max(float(dt) * 3.5, 0.15)) * align_xy
                     w_ff = float(np.clip(2.0 * b_err, low[1], high[1]))
                     input_rows[:, 0] = float(np.clip(v_ff, low[0], high[0]))
                     input_rows[:, 1] = w_ff
             return state_rows, input_rows
 
         def _publish_horizon(self, prediction):
-            if prediction is None or self._horizon_pub is None:
+            if self._horizon_pub is None:
                 return
             message = Path()
             message.header.stamp = self.get_clock().now().to_msg()
             message.header.frame_id = str(self.get_parameter("odom_frame").value) or "odom"
-            for row in np.asarray(prediction, dtype=float):
-                pose = PoseStamped()
-                pose.header = message.header
-                if NX >= 1:
-                    pose.pose.position.x = float(row[0])
-                if NX >= 2:
-                    pose.pose.position.y = float(row[1])
-                if HOVER_SAFE and NX >= 3:
-                    pose.pose.position.z = float(row[2])
-                pose.pose.orientation.w = 1.0
-                message.poses.append(pose)
+            if prediction is not None:
+                for row in np.asarray(prediction, dtype=float):
+                    pose = PoseStamped()
+                    pose.header = message.header
+                    if NX >= 1:
+                        pose.pose.position.x = float(row[0])
+                    if NX >= 2:
+                        pose.pose.position.y = float(row[1])
+                    if HOVER_SAFE and NX >= 3:
+                        pose.pose.position.z = float(row[2])
+                    pose.pose.orientation.w = 1.0
+                    message.poses.append(pose)
             self._horizon_pub.publish(message)
+
+        def _publish_visuals(self):
+            if self._visuals_pub is None or _Marker is None or _MarkerArray is None or _Point is None:
+                return
+            array = _MarkerArray()
+            clear = _Marker()
+            clear.action = _Marker.DELETEALL
+            array.markers.append(clear)
+            stamp = self.get_clock().now().to_msg()
+            frame = str(self.get_parameter("odom_frame").value) or "odom"
+            # 1. Actual driven robot trail (cleared cleanly per goal).
+            if len(self._trail_pts) >= 2:
+                trail = _Marker()
+                trail.header.frame_id = frame
+                trail.header.stamp = stamp
+                trail.ns = "driven_trail"
+                trail.id = 0
+                trail.type = _Marker.LINE_STRIP
+                trail.action = _Marker.ADD
+                trail.pose.orientation.w = 1.0
+                trail.scale.x = 0.052
+                trail.color.r = 1.0
+                trail.color.g = 0.78
+                trail.color.b = 0.14
+                trail.color.a = 0.95
+                for px, py in self._trail_pts:
+                    pt = _Point()
+                    pt.x = float(px)
+                    pt.y = float(py)
+                    pt.z = 0.036
+                    trail.points.append(pt)
+                array.markers.append(trail)
+            # 2. Trimmed remaining planned path (robot pose -> remaining knots).
+            if self._plan_ok and len(self._path_poses) >= 2 and NX >= 2:
+                best = 0
+                best_d = 1.0e18
+                for idx, pose in enumerate(self._path_poses):
+                    dx = float(pose.pose.position.x) - float(self._x[0])
+                    dy = float(pose.pose.position.y) - float(self._x[1])
+                    d2 = dx * dx + dy * dy
+                    if d2 <= best_d + 1.0e-6:
+                        best = idx
+                        best_d = d2
+                rem = self._path_poses[best:]
+                if len(rem) >= 1:
+                    planned = _Marker()
+                    planned.header.frame_id = frame
+                    planned.header.stamp = stamp
+                    planned.ns = "planned_path"
+                    planned.id = 0
+                    planned.type = _Marker.LINE_STRIP
+                    planned.action = _Marker.ADD
+                    planned.pose.orientation.w = 1.0
+                    planned.scale.x = 0.036
+                    planned.color.r = 0.22
+                    planned.color.g = 0.96
+                    planned.color.b = 0.48
+                    planned.color.a = 0.78
+                    p_cur = _Point()
+                    p_cur.x = float(self._x[0])
+                    p_cur.y = float(self._x[1])
+                    p_cur.z = 0.048
+                    planned.points.append(p_cur)
+                    for pose in rem:
+                        pt = _Point()
+                        pt.x = float(pose.pose.position.x)
+                        pt.y = float(pose.pose.position.y)
+                        pt.z = 0.048
+                        planned.points.append(pt)
+                    array.markers.append(planned)
+            # 3. Bold receding MPC predicted horizon + terminal tip dot.
+            if self._plan_ok and not self._goal_latched and self._last_prediction is not None and len(self._last_prediction) >= 2 and NX >= 2:
+                pred = np.asarray(self._last_prediction, dtype=float)
+                hor = _Marker()
+                hor.header.frame_id = frame
+                hor.header.stamp = stamp
+                hor.ns = "mpc_horizon"
+                hor.id = 0
+                hor.type = _Marker.LINE_STRIP
+                hor.action = _Marker.ADD
+                hor.pose.orientation.w = 1.0
+                hor.scale.x = 0.075
+                hor.color.r = 0.0
+                hor.color.g = 0.90
+                hor.color.b = 1.0
+                hor.color.a = 1.0
+                for row in pred:
+                    pt = _Point()
+                    pt.x = float(row[0])
+                    pt.y = float(row[1])
+                    pt.z = float(row[2]) if (HOVER_SAFE and NX >= 3) else 0.068
+                    hor.points.append(pt)
+                array.markers.append(hor)
+                tip = _Marker()
+                tip.header.frame_id = frame
+                tip.header.stamp = stamp
+                tip.ns = "mpc_horizon_tip"
+                tip.id = 0
+                tip.type = _Marker.SPHERE
+                tip.action = _Marker.ADD
+                tip.pose.position.x = float(pred[-1, 0])
+                tip.pose.position.y = float(pred[-1, 1])
+                tip.pose.position.z = float(pred[-1, 2]) if (HOVER_SAFE and NX >= 3) else 0.075
+                tip.pose.orientation.w = 1.0
+                tip.scale.x = 0.12
+                tip.scale.y = 0.12
+                tip.scale.z = 0.12
+                tip.color.r = 0.0
+                tip.color.g = 0.94
+                tip.color.b = 1.0
+                tip.color.a = 1.0
+                array.markers.append(tip)
+            # 4. Active goal target ring.
+            terminal = self._terminal_reference()
+            if NX >= 2:
+                ring = _Marker()
+                ring.header.frame_id = frame
+                ring.header.stamp = stamp
+                ring.ns = "goal_ring"
+                ring.id = 0
+                ring.type = _Marker.LINE_STRIP
+                ring.action = _Marker.ADD
+                ring.pose.orientation.w = 1.0
+                ring.scale.x = 0.030
+                if not self._plan_ok:
+                    ring.color.r, ring.color.g, ring.color.b, ring.color.a = 1.0, 0.25, 0.25, 0.90
+                elif self._goal_latched:
+                    ring.color.r, ring.color.g, ring.color.b, ring.color.a = 0.25, 1.0, 0.58, 0.90
+                else:
+                    ring.color.r, ring.color.g, ring.color.b, ring.color.a = 1.0, 0.25, 0.85, 0.88
+                gx, gy = float(terminal[0]), float(terminal[1])
+                for k in range(29):
+                    ang = 2.0 * math.pi * (k / 28.0)
+                    pt = _Point()
+                    pt.x = gx + 0.14 * math.cos(ang)
+                    pt.y = gy + 0.14 * math.sin(ang)
+                    pt.z = 0.032
+                    ring.points.append(pt)
+                array.markers.append(ring)
+            # 5. Live 3D HUD text floating above the robot.
+            backend = str(self.get_parameter("solver_backend").value or "ipopt").strip().lower()
+            solver_label = "SQP-RTI" if backend == "sqp_rti" else ("FATROP" if backend == "fatrop" else "IPOPT (Safe Corridors)")
+            ms = float(self._solve_ms_ema) if self._solve_ms_ema is not None else float(self._last_solve_s) * 1.0e3
+            hz = (1000.0 / ms) if ms > 0.05 else 0.0
+            v_cmd = float(self._u_prev[0]) if NU >= 1 else 0.0
+            w_cmd = float(self._u_prev[1]) if NU >= 2 else 0.0
+            bias = np.asarray(self._last_bias, dtype=float).reshape(-1)
+            d_norm = float(np.linalg.norm(bias[: min(3, bias.size)]))
+            d_xy = bias[: min(3, bias.size)]
+            d_str = ", ".join(f"{val:+.3f}" for val in d_xy)
+            d_tag = "  [COMPENSATING]" if d_norm >= 0.012 else ""
+            pos_err = math.hypot(float(terminal[0] - self._x[0]), float(terminal[1] - self._x[1])) if NX >= 2 else 0.0
+            if not self._plan_ok:
+                status_line = "STATUS: BLOCKED GOAL - SAFE STOP"
+            elif self._goal_latched:
+                status_line = f"STATUS: GOAL REACHED  (err {pos_err:.3f} m)"
+            else:
+                status_line = f"STATUS: TRACKING  (err {pos_err:.2f} m)"
+            hud = _Marker()
+            hud.header.frame_id = frame
+            hud.header.stamp = stamp
+            hud.ns = "hud"
+            hud.id = 0
+            hud.type = _Marker.TEXT_VIEW_FACING
+            hud.action = _Marker.ADD
+            hud.pose.position.x = float(self._x[0]) if NX >= 1 else 0.0
+            hud.pose.position.y = float(self._x[1]) if NX >= 2 else 0.0
+            hud.pose.position.z = 1.48
+            hud.pose.orientation.w = 1.0
+            hud.scale.z = 0.21
+            if not self._plan_ok:
+                hud.color.r, hud.color.g, hud.color.b, hud.color.a = 1.0, 0.38, 0.38, 1.0
+            elif self._goal_latched:
+                hud.color.r, hud.color.g, hud.color.b, hud.color.a = 0.35, 1.0, 0.65, 1.0
+            elif d_norm >= 0.012:
+                hud.color.r, hud.color.g, hud.color.b, hud.color.a = 1.0, 0.86, 0.36, 1.0
+            else:
+                hud.color.r, hud.color.g, hud.color.b, hud.color.a = 0.94, 0.97, 1.0, 1.0
+            hud.text = (
+                f"AutoTuneMPC  |  {self._scenario_name}\n"
+                f"SOLVER: {solver_label}  |  {ms:.1f} ms ({hz:.0f} Hz)\n"
+                f"CMD: v = {v_cmd:+.2f} m/s   w = {w_cmd:+.2f} rad/s\n"
+                f"OBS d_hat: [{d_str}]  |d| = {d_norm:.3f}{d_tag}\n"
+                f"{status_line}"
+            )
+            array.markers.append(hud)
+            self._visuals_pub.publish(array)
 
         def _goal_reference(self, pose):
             if HOVER_SAFE and NX >= 3:
@@ -2049,6 +2347,9 @@ def main():
                 self._controller.reset_delay()
                 self._publish(command)
                 self._u_prev = finite_command(command, command)
+                self._last_prediction = None
+                self._publish_horizon(None)
+                self._publish_visuals()
                 self.get_logger().warning("blocked goal; publishing the safe stop on /cmd_vel", throttle_duration_sec=1.0)
                 return
             guarded = command_after_watchdog(now, self._odom_seen, self._limit, self._u_prev)
@@ -2075,6 +2376,7 @@ def main():
                 solve_state = self._x
                 solve_prev = self._u_prev
                 solve_bias = self._bias if ENABLE_DISTURBANCE_OBSERVER else None
+            self._last_bias = np.zeros(NX) if solve_bias is None else np.asarray(solve_bias, dtype=float).reshape(NX)
             self._controller._preview_step = int(self._ticks)
             reference = self._reference_along_plan()
             if not self._controller._delay:
@@ -2103,8 +2405,12 @@ def main():
             if latched:
                 self._goal_latched = True
                 command = np.asarray(held, dtype=float).reshape(NU)
+                command = np.clip(command, self._u_prev + np.asarray(du_min, dtype=float).reshape(NU), self._u_prev + np.asarray(du_max, dtype=float).reshape(NU))
                 self._u_prev = finite_command(command, command)
                 self._publish(self._u_prev)
+                self._last_prediction = None
+                self._publish_horizon(None)
+                self._publish_visuals()
                 self._ticks += 1
                 return
             self._goal_latched = False
@@ -2135,6 +2441,9 @@ def main():
             )
             command = recovery_command(command, stopped)
             self._last_solve_s = float(info.get("solve_time_s") or 0.0)
+            solve_ms = self._last_solve_s * 1.0e3
+            if solve_ms > 0.0:
+                self._solve_ms_ema = solve_ms if self._solve_ms_ema is None else (0.75 * self._solve_ms_ema + 0.25 * solve_ms)
             self._u_prev = finite_command(command, np.array(HOVER_COMMAND, dtype=float).reshape(NU))
             if self._offset.active:
                 if self._offset.delay.commands:
@@ -2146,7 +2455,9 @@ def main():
             self._u_applied = np.array(self._u_prev, copy=True)
             self._ticks += 1
             self._publish(self._u_prev)
-            self._publish_horizon(info.get("prediction"))
+            self._last_prediction = info.get("prediction")
+            self._publish_horizon(self._last_prediction)
+            self._publish_visuals()
             if stopped:
                 self._controller.reset_delay()
                 self._bias[:] = 0.0

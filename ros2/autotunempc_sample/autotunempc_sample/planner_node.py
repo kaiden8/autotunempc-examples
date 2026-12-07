@@ -6,18 +6,19 @@ import numpy as np
 
 
 def main():
+    import math
     import rclpy
     import rclpy.node
-    from geometry_msgs.msg import PoseArray, PoseStamped
+    from geometry_msgs.msg import Point, PoseArray, PoseStamped
     from nav_msgs.msg import OccupancyGrid, Odometry, Path
-    from std_msgs.msg import Bool, Float64MultiArray
+    from std_msgs.msg import Bool, Float64, Float64MultiArray
     try:
         from visualization_msgs.msg import Marker, MarkerArray
     except Exception:
         Marker = None
         MarkerArray = None
 
-    from autotunempc_sample.mpc_node import HOVER_SAFE, NX, horizon
+    from autotunempc_sample.mpc_node import HOVER_SAFE, N_SAFE, NX, SAFE_CORRIDORS, SAFE_DIM, horizon
     from autotunempc_sample.planner.replanner import ReplanLoop
     from autotunempc_sample.planner_runtime import (
         disks_from_costmap,
@@ -26,6 +27,49 @@ def main():
         pack_corridors,
         reference_from_pose,
     )
+    try:
+        from autotunempc_sample.planner.collision import footprint_for
+    except Exception:
+        footprint_for = None
+
+    def _clip_halfspace_poly(a_mat, b_vec, center, box_half=1.65):
+        """Exact 2D convex polygon for {x : A x <= b} intersected with a local display box."""
+
+        cx, cy = float(center[0]), float(center[1])
+        h = float(box_half)
+        poly = [(cx - h, cy - h), (cx + h, cy - h), (cx + h, cy + h), (cx - h, cy + h)]
+        for row, rhs in zip(a_mat, b_vec):
+            ax = float(row[0])
+            ay = float(row[1]) if len(row) > 1 else 0.0
+            rhs_val = float(rhs)
+            if math.hypot(ax, ay) < 1.0e-6 or rhs_val > 1.0e4:
+                continue
+            out = []
+            count = len(poly)
+            if count < 3:
+                return []
+            for i in range(count):
+                p1 = poly[i]
+                p2 = poly[(i + 1) % count]
+                v1 = ax * p1[0] + ay * p1[1] - rhs_val
+                v2 = ax * p2[0] + ay * p2[1] - rhs_val
+                in1 = v1 <= 1.0e-9
+                in2 = v2 <= 1.0e-9
+                if in1 and in2:
+                    out.append(p2)
+                elif in1 and not in2:
+                    denom = v1 - v2
+                    t = v1 / denom if abs(denom) > 1.0e-12 else 0.0
+                    out.append((p1[0] + t * (p2[0] - p1[0]), p1[1] + t * (p2[1] - p1[1])))
+                elif not in1 and in2:
+                    denom = v1 - v2
+                    t = v1 / denom if abs(denom) > 1.0e-12 else 0.0
+                    out.append((p1[0] + t * (p2[0] - p1[0]), p1[1] + t * (p2[1] - p1[1])))
+                    out.append(p2)
+            poly = out
+            if len(poly) < 3:
+                return []
+        return poly
 
     class PlannerNode(rclpy.node.Node):
         """2 to 5 Hz replanning. A slow search never runs on the control timer."""
@@ -40,8 +84,11 @@ def main():
             self.declare_parameter("costmap_topic", "")
             self.declare_parameter("planned_path_topic", "/mpc/planned_path")
             self.declare_parameter("corridor_topic", "/mpc/corridors")
+            self.declare_parameter("corridor_width_topic", "/mpc/corridor_half_width")
+            self.declare_parameter("corridor_half_width", 0.0)
             self.declare_parameter("plan_ok_topic", "/mpc/plan_ok")
             self.declare_parameter("obstacle_markers_topic", "/mpc/obstacles_markers")
+            self.declare_parameter("corridor_markers_topic", "/mpc/corridor_markers")
             self.declare_parameter("odom_timeout_s", 0.5)
             self.declare_parameter("global_frame", "map")
             self.declare_parameter("odom_frame", "odom")
@@ -56,8 +103,17 @@ def main():
             self._loop = ReplanLoop(tube_radius_m=self._tube, min_period_s=0.0)
             self._state = np.zeros(NX)
             self._goal = None
+            self._goal_start = None
             self._seen = None
             self._obstacles = []
+            raw_chw = float(self.get_parameter("corridor_half_width").value)
+            self._corridor_half_width = raw_chw if raw_chw > 0.0 else None
+            self._inflation_m = 0.25
+            if footprint_for is not None:
+                try:
+                    self._inflation_m = float(footprint_for(make_plant()).inflation_m)
+                except Exception:
+                    pass
             self._busy = False
             self._buffer = None
             try:
@@ -70,6 +126,7 @@ def main():
             self.create_subscription(Odometry, str(self.get_parameter("odom_topic").value), self._on_odom, 10)
             self.create_subscription(PoseStamped, str(self.get_parameter("goal_topic").value), self._on_goal, 10)
             self.create_subscription(PoseArray, str(self.get_parameter("obstacle_topic").value), self._on_obstacles, 10)
+            self.create_subscription(Float64, str(self.get_parameter("corridor_width_topic").value), self._on_corridor_width, 10)
             costmap = str(self.get_parameter("costmap_topic").value or "")
             if costmap:
                 self.create_subscription(OccupancyGrid, costmap, self._on_costmap, 10)
@@ -80,6 +137,11 @@ def main():
             self._ok_pub = self.create_publisher(Bool, str(self.get_parameter("plan_ok_topic").value), 10)
             self._marker_pub = (
                 self.create_publisher(MarkerArray, str(self.get_parameter("obstacle_markers_topic").value), 10)
+                if MarkerArray is not None
+                else None
+            )
+            self._corridor_marker_pub = (
+                self.create_publisher(MarkerArray, str(self.get_parameter("corridor_markers_topic").value), 10)
                 if MarkerArray is not None
                 else None
             )
@@ -118,13 +180,30 @@ def main():
             moved_x, moved_y, _yaw = apply_planar(float(x), float(y), 0.0, delta)
             return moved_x, moved_y
 
+        def _clear_visuals(self):
+            empty = Path()
+            empty.header.stamp = self.get_clock().now().to_msg()
+            empty.header.frame_id = str(self.get_parameter("odom_frame").value) or "odom"
+            self._path_pub.publish(empty)
+            if self._corridor_marker_pub is not None and Marker is not None and MarkerArray is not None:
+                array = MarkerArray()
+                clear = Marker()
+                clear.action = Marker.DELETEALL
+                array.markers.append(clear)
+                self._corridor_marker_pub.publish(array)
+
         def _on_goal(self, msg):
             frame = str(getattr(getattr(msg, "header", None), "frame_id", "") or "")
             x, y = self._into_odom(msg.pose.position.x, msg.pose.position.y, frame)
             msg.pose.position.x = x
             msg.pose.position.y = y
             self._goal = reference_from_pose(self._state, msg.pose)
+            self._goal_start = np.array(self._state, dtype=float, copy=True)
             self._loop.tail = None
+            self._clear_visuals()
+            self._publish_obstacle_markers()
+            if self._seen is not None and not self._busy:
+                self._on_timer()
 
         def _publish_obstacle_markers(self):
             if self._marker_pub is None or Marker is None or MarkerArray is None:
@@ -135,10 +214,16 @@ def main():
             array.markers.append(clear)
             stamp = self.get_clock().now().to_msg()
             frame = str(self.get_parameter("odom_frame").value) or "odom"
+            tail = self._loop.tail
+            inflation = float(getattr(tail, "inflation_m", 0.0) or 0.0) if tail is not None else 0.0
+            if inflation <= 0.0:
+                inflation = float(self._inflation_m)
             for idx, item in enumerate(self._obstacles or []):
                 radius = float(item.get("radius", 0.3))
                 if radius <= 0.0:
                     radius = 0.3
+                ox = float(item.get("x", 0.0))
+                oy = float(item.get("y", 0.0))
                 marker = Marker()
                 marker.header.frame_id = frame
                 marker.header.stamp = stamp
@@ -146,18 +231,102 @@ def main():
                 marker.id = int(idx)
                 marker.type = Marker.CYLINDER
                 marker.action = Marker.ADD
-                marker.pose.position.x = float(item.get("x", 0.0))
-                marker.pose.position.y = float(item.get("y", 0.0))
-                marker.pose.position.z = 0.25
+                marker.pose.position.x = ox
+                marker.pose.position.y = oy
+                marker.pose.position.z = 0.275
                 marker.pose.orientation.w = 1.0
                 marker.scale.x = 2.0 * radius
                 marker.scale.y = 2.0 * radius
-                marker.scale.z = 0.5
-                marker.color.r = 1.0
-                marker.color.g = 0.2
-                marker.color.b = 0.2
-                marker.color.a = 0.75
+                marker.scale.z = 0.55
+                marker.color.r = 0.92
+                marker.color.g = 0.18
+                marker.color.b = 0.22
+                marker.color.a = 0.92
                 array.markers.append(marker)
+                # Translucent inflated safety halo matching planner/corridor buffer.
+                r_inf = radius + inflation
+                halo = Marker()
+                halo.header.frame_id = frame
+                halo.header.stamp = stamp
+                halo.ns = "obstacle_halos"
+                halo.id = int(idx)
+                halo.type = Marker.CYLINDER
+                halo.action = Marker.ADD
+                halo.pose.position.x = ox
+                halo.pose.position.y = oy
+                halo.pose.position.z = 0.012
+                halo.pose.orientation.w = 1.0
+                halo.scale.x = 2.0 * r_inf
+                halo.scale.y = 2.0 * r_inf
+                halo.scale.z = 0.024
+                halo.color.r = 1.0
+                halo.color.g = 0.38
+                halo.color.b = 0.18
+                halo.color.a = 0.22
+                array.markers.append(halo)
+                ring = Marker()
+                ring.header.frame_id = frame
+                ring.header.stamp = stamp
+                ring.ns = "obstacle_halo_rings"
+                ring.id = int(idx)
+                ring.type = Marker.LINE_STRIP
+                ring.action = Marker.ADD
+                ring.pose.orientation.w = 1.0
+                ring.scale.x = 0.024
+                ring.color.r = 1.0
+                ring.color.g = 0.48
+                ring.color.b = 0.24
+                ring.color.a = 0.65
+                n_seg = 32
+                for k in range(n_seg + 1):
+                    ang = 2.0 * math.pi * (k / float(n_seg))
+                    pt = Point()
+                    pt.x = ox + r_inf * math.cos(ang)
+                    pt.y = oy + r_inf * math.sin(ang)
+                    pt.z = 0.028
+                    ring.points.append(pt)
+                array.markers.append(ring)
+            # Optional bounded-lane corridor walls (e.g. bounded slalom).
+            if (
+                self._corridor_half_width is not None
+                and self._corridor_half_width > 0.0
+                and self._goal is not None
+                and self._goal_start is not None
+                and NX >= 2
+            ):
+                heading = float(self._goal[2]) if NX >= 3 else math.atan2(
+                    float(self._goal[1] - self._goal_start[1]),
+                    float(self._goal[0] - self._goal_start[0]),
+                )
+                fwd = np.array([math.cos(heading), math.sin(heading)])
+                side = np.array([-math.sin(heading), math.cos(heading)])
+                origin = np.asarray(self._goal[:2], dtype=float)
+                p0_rel = np.asarray(self._goal_start[:2], dtype=float) - origin
+                lo_s = min(0.0, float(np.dot(p0_rel, fwd))) - 0.55
+                hi_s = max(0.0, float(np.dot(p0_rel, fwd))) + 0.55
+                half_w = float(self._corridor_half_width)
+                for wall_idx, sign in enumerate((-1.0, 1.0)):
+                    wall = Marker()
+                    wall.header.frame_id = frame
+                    wall.header.stamp = stamp
+                    wall.ns = "lane_bounds"
+                    wall.id = int(wall_idx)
+                    wall.type = Marker.LINE_STRIP
+                    wall.action = Marker.ADD
+                    wall.pose.orientation.w = 1.0
+                    wall.scale.x = 0.04
+                    wall.color.r = 0.95
+                    wall.color.g = 0.85
+                    wall.color.b = 0.42
+                    wall.color.a = 0.60
+                    for s_val in (lo_s, hi_s):
+                        xy = origin + s_val * fwd + sign * half_w * side
+                        pt = Point()
+                        pt.x = float(xy[0])
+                        pt.y = float(xy[1])
+                        pt.z = 0.032
+                        wall.points.append(pt)
+                    array.markers.append(wall)
             self._marker_pub.publish(array)
 
         def _on_obstacles(self, msg):
@@ -165,6 +334,15 @@ def main():
 
             self._obstacles = apply_obstacle_hook(obstacles_from_poses(msg.poses), msg)
             self._publish_obstacle_markers()
+            if self._goal is not None and self._seen is not None and not self._busy:
+                self._on_timer()
+
+        def _on_corridor_width(self, msg):
+            width = float(msg.data)
+            updated = width if width > 0.0 else None
+            if updated != self._corridor_half_width:
+                self._corridor_half_width = updated
+                self._loop.tail = None
 
         def _on_costmap(self, msg):
             from autotunempc_sample.planner_runtime import apply_obstacle_hook
@@ -213,6 +391,92 @@ def main():
             deltas = rows[:, :width] - np.asarray(self._state[:width], dtype=float)
             return int(np.argmin(np.sum(deltas * deltas, axis=1)))
 
+        def _publish_corridor_markers(self, flat, samples):
+            if (
+                self._corridor_marker_pub is None
+                or Marker is None
+                or MarkerArray is None
+                or not SAFE_CORRIDORS
+                or HOVER_SAFE
+                or int(SAFE_DIM) < 2
+            ):
+                return
+            array = MarkerArray()
+            clear = Marker()
+            clear.action = Marker.DELETEALL
+            array.markers.append(clear)
+            if flat is None:
+                self._corridor_marker_pub.publish(array)
+                return
+            values = np.asarray(flat, dtype=float)
+            a_count = int(N_SAFE) * int(SAFE_DIM) * (int(horizon) + 1)
+            b_count = int(N_SAFE) * (int(horizon) + 1)
+            if values.size < a_count + b_count or not np.all(np.isfinite(values[: a_count + b_count])):
+                self._corridor_marker_pub.publish(array)
+                return
+            a_all = values[:a_count].reshape((int(N_SAFE) * int(SAFE_DIM), int(horizon) + 1), order="F")
+            b_all = values[a_count : a_count + b_count].reshape((int(N_SAFE), int(horizon) + 1), order="F")
+            stamp = self.get_clock().now().to_msg()
+            frame = str(self.get_parameter("odom_frame").value) or "odom"
+            stages = list(range(0, int(horizon) + 1, 2))
+            if int(horizon) not in stages:
+                stages.append(int(horizon))
+            for idx, stage in enumerate(stages):
+                if stage >= len(samples):
+                    break
+                a_stage = a_all[:, stage].reshape((int(N_SAFE), int(SAFE_DIM)), order="F")
+                b_stage = b_all[:, stage]
+                poly = _clip_halfspace_poly(a_stage, b_stage, samples[stage][:2], box_half=1.55)
+                if len(poly) < 3:
+                    continue
+                fade = 1.0 - 0.45 * (stage / float(max(int(horizon), 1)))
+                z_fill = 0.014 + 0.0012 * idx
+                fill = Marker()
+                fill.header.frame_id = frame
+                fill.header.stamp = stamp
+                fill.ns = "safe_corridors_fill"
+                fill.id = int(stage)
+                fill.type = Marker.TRIANGLE_LIST
+                fill.action = Marker.ADD
+                fill.pose.orientation.w = 1.0
+                fill.scale.x = 1.0
+                fill.scale.y = 1.0
+                fill.scale.z = 1.0
+                fill.color.r = 0.06
+                fill.color.g = 0.88
+                fill.color.b = 0.72
+                fill.color.a = float(0.14 * fade)
+                p0 = poly[0]
+                for k in range(1, len(poly) - 1):
+                    for vx, vy in (p0, poly[k], poly[k + 1]):
+                        pt = Point()
+                        pt.x = float(vx)
+                        pt.y = float(vy)
+                        pt.z = z_fill
+                        fill.points.append(pt)
+                array.markers.append(fill)
+                edge = Marker()
+                edge.header.frame_id = frame
+                edge.header.stamp = stamp
+                edge.ns = "safe_corridors_edge"
+                edge.id = int(stage)
+                edge.type = Marker.LINE_STRIP
+                edge.action = Marker.ADD
+                edge.pose.orientation.w = 1.0
+                edge.scale.x = 0.022
+                edge.color.r = 0.14
+                edge.color.g = 0.96
+                edge.color.b = 0.80
+                edge.color.a = float(0.55 * fade)
+                for vx, vy in list(poly) + [poly[0]]:
+                    pt = Point()
+                    pt.x = float(vx)
+                    pt.y = float(vy)
+                    pt.z = z_fill + 0.003
+                    edge.points.append(pt)
+                array.markers.append(edge)
+            self._corridor_marker_pub.publish(array)
+
         def _publish_corridors(self, result, step):
             samples = [self._loop.reference_at(int(step) + offset) for offset in range(int(horizon) + 1)]
             flat = pack_corridors(result, samples, self._obstacles)
@@ -220,6 +484,7 @@ def main():
                 message = Float64MultiArray()
                 message.data = [float(value) for value in flat]
                 self._corridor_pub.publish(message)
+            self._publish_corridor_markers(flat, samples)
 
         def _on_timer(self):
             self._publish_obstacle_markers()
@@ -243,6 +508,7 @@ def main():
                     self._goal,
                     self._obstacles,
                     step,
+                    corridor_half_width=self._corridor_half_width,
                     max_steps=140,
                     deadline_s=1.0,
                 )
@@ -255,6 +521,8 @@ def main():
                     ok.data = self._loop.tail is not None and not self._loop.blocked
                     if ok.data:
                         self._publish_corridors(self._loop.tail, step)
+                    else:
+                        self._clear_visuals()
                     self.get_logger().warning("replan failed: %s" % (result.reason or "infeasible"), throttle_duration_sec=1.0)
                 self._ok_pub.publish(ok)
             finally:

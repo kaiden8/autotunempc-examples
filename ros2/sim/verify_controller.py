@@ -7,7 +7,7 @@ from geometry_msgs.msg import Pose, PoseArray, PoseStamped, Twist
 from nav_msgs.msg import Odometry
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
-from std_msgs.msg import Bool, Float64MultiArray
+from std_msgs.msg import Bool, Float64, Float64MultiArray, String
 
 
 def wrap(a: float) -> float:
@@ -29,7 +29,9 @@ class Tester(Node):
         self.create_subscription(Bool, "/mpc/plan_ok", self._on_ok, 10)
         self.goal_pub = self.create_publisher(PoseStamped, "/goal_pose", 10)
         self.obs_pub = self.create_publisher(PoseArray, "/obstacles", 10)
+        self.corridor_pub = self.create_publisher(Float64, "/mpc/corridor_half_width", 10)
         self.dist_pub = self.create_publisher(Float64MultiArray, "/sim_disturbance", 10)
+        self.scenario_pub = self.create_publisher(String, "/mpc/scenario_name", 10)
 
     def _on_odom(self, msg: Odometry) -> None:
         q = msg.pose.pose.orientation
@@ -55,6 +57,20 @@ class Tester(Node):
         deadline = time.monotonic() + timeout_s
         while not self.odom_seen and time.monotonic() < deadline:
             rclpy.spin_once(self, timeout_sec=0.05)
+
+    def set_scenario(self, label: str) -> None:
+        msg = String()
+        msg.data = str(label)
+        for _ in range(2):
+            self.scenario_pub.publish(msg)
+            self.spin_for(0.02)
+
+    def set_corridor(self, half_width: float = 0.0) -> None:
+        msg = Float64()
+        msg.data = float(half_width)
+        for _ in range(3):
+            self.corridor_pub.publish(msg)
+            self.spin_for(0.03)
 
     def set_disturbance(self, scale_v: float = 1.0, scale_w: float = 1.0, drag_v: float = 0.0) -> None:
         msg = Float64MultiArray()
@@ -100,10 +116,15 @@ class Tester(Node):
         scale_v: float = 1.0,
         scale_w: float = 1.0,
         drag_v: float = 0.0,
+        corridor_half_width: float = 0.0,
+        require_weave: bool = False,
         timeout_s: float = 18.0,
         expect_blocked: bool = False,
+        label: str = "",
+        demo_pause_s: float = 0.0,
     ) -> bool:
         self.wait_for_quiet(1.5)
+        self.set_scenario(label or name)
         x0, y0, th0 = self.pose
         c, s = math.cos(th0), math.sin(th0)
         gx = x0 + c * dx - s * dy
@@ -116,6 +137,7 @@ class Tester(Node):
         obs_w = to_world(obs_body)
         popup_w = to_world(popup_body) if popup_body else []
         all_obs = list(obs_w)
+        self.set_corridor(corridor_half_width)
         self.set_obstacles(all_obs)
         self.set_disturbance(scale_v, scale_w, drag_v)
         self.spin_for(0.35)
@@ -132,6 +154,7 @@ class Tester(Node):
         t0, settled_t, min_clr = time.monotonic(), None, float("inf")
         latched_at = None
         popup_injected = False
+        trail = []
         while time.monotonic() - t0 < timeout_s:
             rclpy.spin_once(self, timeout_sec=0.05)
             elapsed = time.monotonic() - t0
@@ -140,6 +163,7 @@ class Tester(Node):
                 self.set_obstacles(all_obs)
                 popup_injected = True
             x, y, th = self.pose
+            trail.append((x, y))
             for ox, oy, r in all_obs:
                 min_clr = min(min_clr, math.hypot(x - ox, y - oy) - r)
             if expect_blocked and self.plan_ok is False and latched_at is None:
@@ -151,6 +175,7 @@ class Tester(Node):
                 break
 
         self.set_disturbance(1.0, 1.0, 0.0)
+        self.set_corridor(0.0)
 
         pos_e = math.hypot(gx - self.pose[0], gy - self.pose[1])
         yaw_e = abs(wrap(gth - self.pose[2]))
@@ -164,35 +189,54 @@ class Tester(Node):
         dw = max((abs(b - a) for a, b in zip(ws, ws[1:])), default=0.0)
         clr = f"{min_clr:.2f}m" if all_obs else "n/a"
         st = f"{settled_t:.2f}s" if settled_t else f">{timeout_s:.0f}s"
+        weaved = True
+        if require_weave and len(obs_body) >= 2 and trail:
+            body_pts = [(c * (px - x0) + s * (py - y0), -s * (px - x0) + c * (py - y0)) for px, py in trail]
+            signs = []
+            for bx, by, _ in sorted(obs_body, key=lambda item: item[0]):
+                nearest = min(body_pts, key=lambda pt: abs(pt[0] - bx))
+                signs.append(1 if nearest[1] > by else -1)
+            weaved = all(a * b < 0 for a, b in zip(signs, signs[1:]))
         if expect_blocked:
             ok = (latched_at is not None) and (self.plan_ok is False) and (len(samples) >= 5) and (max(abs(v) for v in vs) < 0.02) and (max(abs(w) for w in ws) < 0.02)
         else:
-            ok = (settled_t is not None) and (pos_e < 0.14) and (yaw_e < 0.18) and (min_clr >= 0.0)
+            ok = (settled_t is not None) and (pos_e < 0.14) and (yaw_e < 0.18) and (min_clr >= 0.0) and weaved
         tag = "PASS" if ok else "FAIL"
+        weave_note = f" weave={weaved}" if require_weave else ""
         print(
             f"[{tag} {name:16s}] settle={st:6s} xy_err={pos_e:.3f}m yaw_err={math.degrees(yaw_e):5.1f}deg "
-            f"max_v={max(vs):.2f} max_w={max(abs(w) for w in ws):.2f} max_dv={dv:.2f} max_dw={dw:.2f} clr={clr} plan_ok={self.plan_ok}"
+            f"max_v={max(vs):.2f} max_w={max(abs(w) for w in ws):.2f} max_dv={dv:.2f} max_dw={dw:.2f} clr={clr} plan_ok={self.plan_ok}{weave_note}"
         )
+        if demo_pause_s > 0.0:
+            self.spin_for(demo_pause_s)
         return ok
 
 
-rclpy.init()
-node = Tester()
-node.wait_for_odom()
-slalom_obs = [(1.1, -0.25, 0.26), (2.2, 0.25, 0.26), (3.3, -0.25, 0.26)]
-results = [
-    node.run_goal("1_straight_2m",    2.0,  0.0,  0.0),
-    node.run_goal("2_left_turn_90",   2.0,  1.5,  math.pi / 2),
-    node.run_goal("3_obstacle_avoid", 3.0,  0.0,  0.0, obs_body=[(1.5, 0.0, 0.32)], timeout_s=20.0),
-    node.run_goal("4_blocked_goal",   2.0,  0.0,  0.0, obs_body=[(2.0, 0.0, 0.50)], timeout_s=4.0, expect_blocked=True),
-    node.run_goal("5_slalom_3obs",    4.3,  0.0,  0.0, obs_body=slalom_obs, timeout_s=24.0),
-    node.run_goal("6_popup_replan",   3.0,  0.0,  0.0, popup_body=[(2.0, 0.05, 0.30)], popup_after_s=0.7, timeout_s=22.0),
-    node.run_goal("7_uturn_180",      0.5,  1.4,  math.pi, timeout_s=22.0),
-    node.run_goal("8_slip_25pct",     2.0,  0.0,  0.0, scale_v=0.75, scale_w=0.85, timeout_s=18.0),
-    node.run_goal("9_drag_0p15",      2.0,  0.0,  0.0, drag_v=0.15, timeout_s=18.0),
-]
-node.set_obstacles([])
-node.spin_for(0.2)
-node.destroy_node()
-rclpy.shutdown()
-sys.exit(0 if all(results) else 1)
+def main() -> None:
+    demo = "--demo" in sys.argv[1:]
+    pause = 1.2 if demo else 0.0
+    rclpy.init()
+    node = Tester()
+    node.wait_for_odom()
+    slalom_obs = [(1.25, -0.32, 0.28), (2.50, 0.32, 0.28), (3.75, -0.32, 0.28)]
+    results = [
+        node.run_goal("1_straight_2m",    2.0,  0.0,  0.0, label="1 / Straight 2 m", demo_pause_s=pause),
+        node.run_goal("2_left_turn_90",   2.0,  1.5,  math.pi / 2, label="2 / 90-deg Curved Turn", demo_pause_s=pause),
+        node.run_goal("3_obstacle_avoid", 3.0,  0.0,  0.0, obs_body=[(1.5, 0.0, 0.32)], timeout_s=20.0, label="3 / Obstacle Avoidance", demo_pause_s=pause),
+        node.run_goal("4_blocked_goal",   2.0,  0.0,  0.0, obs_body=[(2.0, 0.0, 0.50)], timeout_s=4.0, expect_blocked=True, label="4 / Blocked Goal (Safe Stop)", demo_pause_s=pause),
+        node.run_goal("5_slalom_3obs",    5.0,  0.0,  0.0, obs_body=slalom_obs, corridor_half_width=1.05, require_weave=True, timeout_s=24.0, label="5 / Bounded 3-Obstacle Slalom", demo_pause_s=pause),
+        node.run_goal("6_popup_replan",   3.0,  0.0,  0.0, popup_body=[(2.0, 0.05, 0.30)], popup_after_s=0.7, timeout_s=22.0, label="6 / Mid-Run Popup Replan", demo_pause_s=pause),
+        node.run_goal("7_uturn_180",      0.5,  1.4,  math.pi, timeout_s=22.0, label="7 / 180-deg U-Turn", demo_pause_s=pause),
+        node.run_goal("8_slip_25pct",     2.0,  0.0,  0.0, scale_v=0.75, scale_w=0.85, timeout_s=18.0, label="8 / 25% Wheel Slip (Observer)", demo_pause_s=pause),
+        node.run_goal("9_drag_0p15",      2.0,  0.0,  0.0, drag_v=0.15, timeout_s=18.0, label="9 / 0.15 m/s Rolling Drag (Observer)", demo_pause_s=pause),
+    ]
+    node.set_obstacles([])
+    node.set_scenario("DEMO COMPLETE (9/9 PASS)" if all(results) else "DEMO COMPLETE")
+    node.spin_for(0.5 if demo else 0.2)
+    node.destroy_node()
+    rclpy.shutdown()
+    sys.exit(0 if all(results) else 1)
+
+
+if __name__ == "__main__":
+    main()

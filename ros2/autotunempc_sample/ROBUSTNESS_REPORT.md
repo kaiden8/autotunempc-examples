@@ -1,7 +1,7 @@
 # AutoTuneMPC controller
 
 Plant `UnicycleKinematicModel`, dt `0.1`, horizon `12`.
-Engine commit `deee3f19e73f3d25d3e517737243fcad028d2bb5`.
+Engine commit `5d620a255211cdef8fb07c847435e37b59c60129`.
 
 Offline-tuned controller export. Not a hardware safety loop.
 

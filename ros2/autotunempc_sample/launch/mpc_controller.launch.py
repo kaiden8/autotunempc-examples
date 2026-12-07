@@ -43,7 +43,7 @@ def generate_launch_description():
         DeclareLaunchArgument("control_rate_hz", default_value="0.0"),
         DeclareLaunchArgument("use_sim_time", default_value="false"),
         DeclareLaunchArgument("transport_delay_s", default_value="0.0"),
-        DeclareLaunchArgument("goal_pos_tol", default_value="0.05"),
+        DeclareLaunchArgument("goal_pos_tol", default_value="0.035"),
         DeclareLaunchArgument("goal_yaw_tol", default_value="0.08"),
         DeclareLaunchArgument("goal_reengage_factor", default_value="1.5"),
         DeclareLaunchArgument("d_hat_lpf_cutoff_hz", default_value="1.0"),

@@ -351,70 +351,130 @@ def _cell(xy, origin, res) -> tuple[int, int]:
     )
 
 
+def _chord_frame(start, goal) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
+    origin = np.asarray(start[:2], dtype=float)
+    delta = np.asarray(goal[:2], dtype=float) - origin
+    norm = float(np.linalg.norm(delta))
+    if norm < 1.0e-6:
+        yaw = float(start[2]) if len(start) > 2 else 0.0
+        forward = np.array([math.cos(yaw), math.sin(yaw)], dtype=float)
+    else:
+        forward = delta / norm
+    left = np.array([-forward[1], forward[0]], dtype=float)
+    return origin, forward, left, norm
+
+
+def _dubins_loops(piece: np.ndarray | None, begin_xy, finish_xy) -> bool:
+    """True when a Dubins segment wraps into an excessive 360-degree loop."""
+
+    if piece is None or len(piece) < 2:
+        return True
+    length = float(np.sum(np.linalg.norm(np.diff(piece[:, :2], axis=0), axis=1)))
+    direct = math.hypot(float(finish_xy[0] - begin_xy[0]), float(finish_xy[1] - begin_xy[1]))
+    turn = float(np.sum(np.abs(np.diff(np.unwrap(piece[:, 2])))))
+    return length > max(2.2 * direct + 1.4, 2.0) or turn > 4.2
+
+
 def _slalom(start, goal, scene: Scene, radius: float) -> np.ndarray | None:
-    if scene.centers.size == 0:
+    if scene.centers.size == 0 or len(scene.centers) > 6:
         return None
-    order = np.argsort(scene.centers[:, 0])
-    pose = np.asarray(start, dtype=float)
-    pieces = []
-    for index in order:
-        center = scene.centers[index]
-        keep = float(scene.radii[index]) + 0.4
-        if scene.corridor_half is not None:
-            room_hi = scene.corridor_half - (center[1] + keep - scene.corridor_origin[1])
-            room_lo = scene.corridor_half + (center[1] - keep - scene.corridor_origin[1])
-            sign = 1.0 if room_hi >= room_lo else -1.0
-        else:
-            sign = 1.0 if center[1] < 0.5 * (float(start[1]) + float(goal[1])) else -1.0
-        via = center + np.array([0.0, sign * keep])
-        heading = math.atan2(float(goal[1] - via[1]), float(goal[0] - via[0]))
-        piece = sample_dubins(pose, (float(via[0]), float(via[1]), heading), radius, 0.12)
-        if piece is None or not scene.path_clear(piece[:, :2]):
-            return None
-        pieces.append(piece)
-        pose = piece[-1, :3]
-    last = sample_dubins(pose, goal, radius, 0.12)
-    if last is None or not scene.path_clear(last[:, :2]):
-        return None
-    pieces.append(last)
-    return np.vstack(pieces)
+    origin, forward, left, chord_len = _chord_frame(start, goal)
+    chord_yaw = math.atan2(float(forward[1]), float(forward[0]))
+    rel = scene.centers - origin
+    along = rel @ forward
+    across = rel @ left
+    order = np.argsort(along)
+    radii_to_try = (radius, max(0.32, 0.80 * radius))
+    for try_radius in radii_to_try:
+        pose = np.asarray(start, dtype=float)
+        pieces = []
+        ok = True
+        for pos_idx, index in enumerate(order):
+            center = scene.centers[index]
+            avoid_r = float(scene.avoid_radii[index]) if scene.avoid_radii.size else float(scene.radii[index])
+            if scene.corridor_half is not None:
+                c_lat = float(np.dot(center - scene.corridor_origin, scene.corridor_side))
+                room_hi = scene.corridor_half - c_lat
+                room_lo = scene.corridor_half + c_lat
+                side_vec = scene.corridor_side
+                if room_hi >= room_lo:
+                    sign = 1.0
+                    room = room_hi
+                else:
+                    sign = -1.0
+                    room = room_lo
+                if room <= avoid_r + 0.02:
+                    ok = False
+                    break
+                # Center the via point in the open gap and keep heading parallel to the corridor walls.
+                keep = min(avoid_r + 0.22, 0.5 * (avoid_r + room))
+                via = center + sign * side_vec * keep
+                heading = math.atan2(float(-side_vec[0]), float(side_vec[1]))
+                if abs(_wrap(heading - chord_yaw)) > math.pi * 0.5:
+                    heading = _wrap(heading + math.pi)
+            else:
+                keep = avoid_r + 0.22
+                sign = 1.0 if float(across[index]) < 0.0 else -1.0
+                via = center + sign * left * keep
+                # Align via heading smoothly with the chord (nudged slightly toward goal).
+                to_goal = math.atan2(float(goal[1] - via[1]), float(goal[0] - via[0]))
+                delta_yaw = _wrap(to_goal - chord_yaw)
+                heading = _wrap(chord_yaw + float(np.clip(0.35 * delta_yaw, -0.35, 0.35)))
+            piece = sample_dubins(pose, (float(via[0]), float(via[1]), heading), try_radius, 0.12)
+            if _dubins_loops(piece, pose[:2], via) or not scene.path_clear(piece[:, :2]):
+                ok = False
+                break
+            pieces.append(piece if not pieces else piece[1:])
+            pose = piece[-1, :3]
+        if not ok:
+            continue
+        last = sample_dubins(pose, goal, try_radius, 0.12)
+        if _dubins_loops(last, pose[:2], goal[:2]) or not scene.path_clear(last[:, :2]):
+            continue
+        pieces.append(last[1:] if pieces else last)
+        return np.vstack(pieces)
+    return None
 
 
 def _channel(start, goal, scene: Scene, radius: float) -> list[np.ndarray]:
     """Straight through the gap beside an obstacle, then a short turn back to the pose."""
 
-    if scene.centers.size == 0:
+    if scene.centers.size == 0 or len(scene.centers) > 5:
         return []
     heading = float(goal[2])
     forward = np.array([math.cos(heading), math.sin(heading)])
     side = np.array([-math.sin(heading), math.cos(heading)])
     found = []
-    for center, keep in zip(scene.centers, scene.radii):
-        for sign in (1.0, -1.0):
-            line = center + sign * side * (float(keep) + 0.08)
-            if scene.corridor_half is not None:
-                lateral = abs(float(np.dot(line - scene.corridor_origin, scene.corridor_side)))
-                if lateral > scene.corridor_half - 0.03:
-                    continue
-            span = float(keep) + 0.5
-            entry = line - forward * span
-            exit_point = line + forward * span
-            poses = (
-                np.asarray(start, dtype=float),
-                np.array([entry[0], entry[1], heading]),
-                np.array([exit_point[0], exit_point[1], heading]),
-                np.asarray(goal, dtype=float),
-            )
-            pieces = []
-            ok = True
-            for begin, finish in zip(poses[:-1], poses[1:]):
-                piece = sample_dubins(begin, finish, radius, 0.08)
-                if piece is None or not scene.path_clear(piece[:, :2]):
-                    ok = False
-                    break
-                pieces.append(piece)
-            if ok:
-                found.append(np.vstack([pieces[0]] + [piece[1:] for piece in pieces[1:]]))
+    for idx, (center, keep) in enumerate(zip(scene.centers, scene.radii)):
+        avoid_r = float(scene.avoid_radii[idx]) if scene.avoid_radii.size else float(keep)
+        for pad in (0.16, 0.08):
+            for sign in (1.0, -1.0):
+                line = center + sign * side * (avoid_r + pad)
+                if scene.corridor_half is not None:
+                    lateral = abs(float(np.dot(line - scene.corridor_origin, scene.corridor_side)))
+                    if lateral > scene.corridor_half - 0.03:
+                        continue
+                span = avoid_r + 0.35
+                entry = line - forward * span
+                exit_point = line + forward * span
+                poses = (
+                    np.asarray(start, dtype=float),
+                    np.array([entry[0], entry[1], heading]),
+                    np.array([exit_point[0], exit_point[1], heading]),
+                    np.asarray(goal, dtype=float),
+                )
+                pieces = []
+                ok = True
+                for begin, finish in zip(poses[:-1], poses[1:]):
+                    piece = sample_dubins(begin, finish, radius, 0.10)
+                    if _dubins_loops(piece, begin[:2], finish[:2]) or not scene.path_clear(piece[:, :2]):
+                        ok = False
+                        break
+                    pieces.append(piece)
+                if ok:
+                    found.append(np.vstack([pieces[0]] + [piece[1:] for piece in pieces[1:]]))
+            if found:
+                break
     return found
 
 
@@ -426,48 +486,78 @@ def _via_curves(start, goal, scene: Scene, radius: float, allow_reverse: bool) -
             curves.append(curve)
     if scene.centers.size == 0:
         return curves
+    # Dense obstacle walls (e.g. U-shape traps, enclosed headlands) belong in Hybrid A*.
+    if len(scene.centers) > 6:
+        return curves
     slalom = _slalom(start, goal, scene, radius)
     if slalom is not None:
         curves.append(slalom)
     curves.extend(_channel(start, goal, scene, max(0.3, 0.75 * radius)))
-    for center, keep in zip(scene.centers, scene.radii):
-        direction = np.asarray(goal[:2], dtype=float) - np.asarray(start[:2], dtype=float)
-        norm = float(np.linalg.norm(direction))
-        if norm < 1.0e-6:
-            continue
-        perp = np.array([-direction[1], direction[0]]) / norm
+    direction = np.asarray(goal[:2], dtype=float) - np.asarray(start[:2], dtype=float)
+    norm = float(np.linalg.norm(direction))
+    if norm < 1.0e-6:
+        return curves
+    chord_yaw = math.atan2(float(direction[1]), float(direction[0]))
+    perp = np.array([-direction[1], direction[0]]) / norm
+    for idx, (center, keep) in enumerate(zip(scene.centers, scene.radii)):
+        avoid_r = float(scene.avoid_radii[idx]) if scene.avoid_radii.size else float(keep)
         for sign in (1.0, -1.0):
-            via = center + sign * perp * (float(keep) + 1.15)
-            heading = math.atan2(float(goal[1] - via[1]), float(goal[0] - via[0]))
-            first = sample_dubins(start, (float(via[0]), float(via[1]), heading), radius, 0.12)
-            second = sample_dubins((float(via[0]), float(via[1]), heading), goal, radius, 0.12)
-            if first is None or second is None:
+            added = False
+            for extra in (0.24, 0.45, 0.80):
+                via = center + sign * perp * (avoid_r + extra)
+                if scene.corridor_half is not None:
+                    lateral = abs(float(np.dot(via - scene.corridor_origin, scene.corridor_side)))
+                    if lateral > scene.corridor_half - 0.03:
+                        continue
+                in_yaw = math.atan2(float(via[1] - start[1]), float(via[0] - start[0]))
+                out_yaw = math.atan2(float(goal[1] - via[1]), float(goal[0] - via[0]))
+                mid_yaw = _wrap(in_yaw + 0.5 * _wrap(out_yaw - in_yaw))
+                for try_radius in (radius, max(0.32, 0.68 * radius)):
+                    for via_yaw in (chord_yaw, mid_yaw):
+                        first = sample_dubins(start, (float(via[0]), float(via[1]), via_yaw), try_radius, 0.12)
+                        second = sample_dubins((float(via[0]), float(via[1]), via_yaw), goal, try_radius, 0.12)
+                        if _dubins_loops(first, start[:2], via) or _dubins_loops(second, via, goal[:2]):
+                            continue
+                        curve = np.vstack((first, second[1:]))
+                        if scene.path_clear(curve[:, :2]):
+                            curves.append(curve)
+                            added = True
+                            break
+                    if added:
+                        break
+                if added:
+                    break
+            if added:
                 continue
-            curve = np.vstack((first, second[1:]))
-            if scene.path_clear(curve[:, :2]):
-                curves.append(curve)
     return curves
 
 
-def _topp(samples: np.ndarray, speed_cap: np.ndarray, accel: float) -> np.ndarray:
+def _topp(
+    samples: np.ndarray,
+    speed_cap: np.ndarray,
+    accel: float,
+    *,
+    start_speed: float = 0.55,
+    end_speed: float = 0.24,
+) -> np.ndarray:
     count = len(samples)
     if count == 0:
         return speed_cap
     gap = np.linalg.norm(np.diff(samples[:, :2], axis=0), axis=1)
     gap = np.maximum(gap, 1.0e-4)
     forward = np.zeros(count)
-    forward[0] = min(float(speed_cap[0]), 0.45)
+    forward[0] = min(float(speed_cap[0]), float(start_speed))
     for index, step in enumerate(gap):
         forward[index + 1] = min(float(speed_cap[index + 1]), math.sqrt(forward[index] ** 2 + 2.0 * accel * step))
     backward = np.zeros(count)
-    backward[-1] = min(float(speed_cap[-1]), 0.20)
+    backward[-1] = min(float(speed_cap[-1]), float(end_speed))
     for index in range(count - 2, -1, -1):
         backward[index] = min(float(speed_cap[index]), math.sqrt(backward[index + 1] ** 2 + 2.0 * accel * gap[index]))
     return np.minimum(forward, backward)
 
 
 def _smooth_curve(curve: np.ndarray, scene: Scene) -> np.ndarray:
-    if len(curve) < 4:
+    if len(curve) < 4 or scene.centers.size == 0:
         return curve
     keep = [0]
     anchor = 0
@@ -485,25 +575,28 @@ def _smooth_curve(curve: np.ndarray, scene: Scene) -> np.ndarray:
 
         distance = np.concatenate(([0.0], np.cumsum(np.linalg.norm(np.diff(shortened[:, :2], axis=0), axis=1))))
         if distance[-1] < 0.2:
-            return shortened
+            return curve
         knots = distance / distance[-1]
         spline, _ = splprep(shortened[:, :2].T, u=knots, s=0.02, k=min(3, len(shortened) - 1))
-        grid = np.linspace(0.0, 1.0, max(len(curve), 12))
+        grid = np.linspace(0.0, 1.0, max(len(curve), 16))
         xs, ys = splev(grid, spline)
         pts = np.column_stack((xs, ys))
         pts[0] = shortened[0, :2]
         pts[-1] = shortened[-1, :2]
+        # Never fall back to the sharp polygonal `shortened` — preserve smooth `curve`.
         if not scene.path_clear(pts, 0.06):
-            return shortened
+            return curve
+        if scene.min_clearance(pts) < min(0.12, scene.min_clearance(curve[:, :2]) - 0.01):
+            return curve
         if float(np.linalg.norm(pts[-1] - curve[-1, :2])) > 0.2:
-            return shortened
+            return curve
         yaw = np.arctan2(np.gradient(ys), np.gradient(xs))
         yaw[0] = float(shortened[0, 2])
         yaw[-1] = float(shortened[-1, 2])
         kappa = np.gradient(np.unwrap(yaw)) / np.maximum(np.linalg.norm(np.gradient(pts, axis=0), axis=1), 1.0e-3)
         return np.column_stack((pts, yaw, kappa))
     except Exception:
-        return shortened
+        return curve
 
 
 def _track_curve(model, dynamics: _Dynamics, start, goal, curve: np.ndarray, scene: Scene, max_steps: int, speed_scale: float):
@@ -529,7 +622,10 @@ def _track_curve(model, dynamics: _Dynamics, start, goal, curve: np.ndarray, sce
     kappa = np.asarray(curve[:, 3], dtype=float)
     cap = np.minimum(cruise_cap, yaw_cap / np.maximum(np.abs(kappa), 0.12))
     cap = np.clip(cap * float(speed_scale), 0.1, cruise_cap)
-    speed = _topp(curve, cap, max(0.25, min(accel, 1.2)))
+    if name == "MarineUSVModel":
+        speed = _topp(curve, cap, max(0.25, min(accel, 1.2)), start_speed=0.15, end_speed=0.12)
+    else:
+        speed = _topp(curve, cap, max(0.35, min(accel, 2.0)), start_speed=0.55, end_speed=0.24)
     state = np.asarray(start, dtype=float).copy()
     previous = _initial_input(model, limits)
     states = [state.copy()]
@@ -543,29 +639,50 @@ def _track_curve(model, dynamics: _Dynamics, start, goal, curve: np.ndarray, sce
             local = 2
         cursor = min(len(curve) - 1, cursor + local)
         if name == "MarineUSVModel":
-            ahead = 3
+            look = min(len(curve) - 1, cursor + 3)
+            target = curve[look, :2]
+            path_yaw = float(curve[look, 2])
         else:
             local_kappa = float(np.max(np.abs(kappa[cursor:min(len(kappa), cursor + 5)])))
             rem_pts = len(curve) - 1 - cursor
-            if rem_pts <= 3:
+            if rem_pts <= 2:
                 ahead = 1
-            elif local_kappa > 0.35 or rem_pts <= 6:
+            elif local_kappa > 0.45 or rem_pts <= 5:
                 ahead = 2
             else:
-                ahead = 5
-        look = cursor
-        # A long look-ahead cuts the corner of a weave and drives into the keep-out.
-        if scene.centers.size and name != "MarineUSVModel":
-            for extra in range(1, ahead + 1):
-                trial = min(len(curve) - 1, cursor + extra)
-                chord = np.vstack((position, curve[trial, :2]))
-                if not scene.path_clear(chord, 0.08):
-                    break
-                look = trial
-        else:
-            look = min(len(curve) - 1, cursor + ahead)
-        target = curve[look, :2]
-        path_yaw = float(curve[look, 2])
+                ahead = 4
+            if scene.centers.size and scene.offsets.shape[0] > 1:
+                local_clr = float(scene.clearance_poses(position.reshape(1, 2), np.array([float(state[2])]))[0])
+                if local_clr < 0.18:
+                    ahead = 1
+            else:
+                local_clr = math.inf
+            look = cursor
+            # A long look-ahead cuts the corner of a weave and drives into the keep-out.
+            if scene.centers.size:
+                for extra in range(1, ahead + 1):
+                    trial = min(len(curve) - 1, cursor + extra)
+                    chord = np.vstack((position, curve[trial, :2]))
+                    if not scene.path_clear(chord, 0.08):
+                        break
+                    look = trial
+            else:
+                look = min(len(curve) - 1, cursor + ahead)
+            # Interpolate target smoothly along the lookahead segment to eliminate knot-jump sawtooth.
+            if cursor < len(curve) - 1 and look < len(curve) - 1 and look > cursor:
+                seg0 = curve[cursor + 1, :2] - curve[cursor, :2]
+                seg0_sq = float(np.dot(seg0, seg0))
+                frac = float(np.clip(np.dot(position - curve[cursor, :2], seg0) / seg0_sq, 0.0, 1.0)) if seg0_sq > 1.0e-8 else 0.0
+                cand = (1.0 - frac) * curve[look, :2] + frac * curve[look + 1, :2]
+                if not scene.centers.size or scene.path_clear(np.vstack((position, cand)), 0.08):
+                    target = cand
+                    path_yaw = _wrap(float(curve[look, 2]) + frac * _wrap(float(curve[look + 1, 2]) - float(curve[look, 2])))
+                else:
+                    target = curve[look, :2]
+                    path_yaw = float(curve[look, 2])
+            else:
+                target = curve[look, :2]
+                path_yaw = float(curve[look, 2])
         bearing = math.atan2(float(target[1] - position[1]), float(target[0] - position[0]))
         goal_dist = math.hypot(float(goal[0] - position[0]), float(goal[1] - position[1]))
         if name == "MarineUSVModel" and goal_dist < 0.5:
@@ -574,6 +691,12 @@ def _track_curve(model, dynamics: _Dynamics, start, goal, curve: np.ndarray, sce
             desired_yaw = math.atan2(float(goal[1] - position[1]), float(goal[0] - position[0]))
         elif name == "MarineUSVModel":
             desired_yaw = bearing
+        elif name in {"UnicycleKinematicModel", "IcrSkidSteerModel"} and cursor >= len(curve) - 2 and goal_dist > 0.08:
+            goal_bearing = math.atan2(float(goal[1] - position[1]), float(goal[0] - position[0]))
+            blend = float(np.clip((goal_dist - 0.06) / 0.22, 0.0, 1.0))
+            if abs(_wrap(goal_bearing - float(state[2]))) > 1.35 and goal_dist < 0.14:
+                blend = 0.0
+            desired_yaw = _wrap(float(goal[2]) + blend * _wrap(goal_bearing - float(goal[2])))
         elif look != cursor:
             desired_yaw = bearing
         else:
@@ -586,15 +709,25 @@ def _track_curve(model, dynamics: _Dynamics, start, goal, curve: np.ndarray, sce
             command_speed = abs((1.0 - alpha) * float(speed[cursor]) + alpha * float(speed[cursor + 1]))
         else:
             command_speed = abs(float(speed[cursor]))
-        if scene.centers.size and name != "MarineUSVModel" and abs(error) > 0.35:
-            command_speed = min(command_speed, 0.15)
-        if abs(error) > 0.6:
-            command_speed = min(command_speed, 0.28 if name == "MarineUSVModel" else 0.2)
         if name == "MarineUSVModel":
+            if abs(error) > 0.6:
+                command_speed = min(command_speed, 0.28)
             if goal_dist < 1.3:
                 command_speed = min(command_speed, max(0.18, 0.45 * goal_dist))
-        elif goal_dist < 0.8:
-            command_speed = min(command_speed, max(0.20, 0.90 * goal_dist))
+        else:
+            # Smooth heading-error attenuation with a 0.25 rad deadzone so normal curve
+            # tracking does not induce speed sawtooth while large errors still slow cleanly.
+            eff_err = max(0.0, abs(error) - 0.25)
+            align = max(0.0, math.cos(min(math.pi * 0.5, eff_err * 1.15)))
+            if scene.centers.size:
+                att = 0.15 if abs(error) > 1.2 else (0.20 + 0.80 * align * align)
+            else:
+                att = 0.22 if abs(error) > 1.2 else (0.30 + 0.70 * align)
+            command_speed *= att
+            if scene.centers.size and scene.offsets.shape[0] > 1 and local_clr < 0.18:
+                command_speed = min(command_speed, 0.55 * cruise_cap)
+            if goal_dist < 0.55:
+                command_speed = min(command_speed, max(0.22, 1.15 * goal_dist))
         # A reversed Dubins curve stores the nose opposite the direction of travel.
         travel = curve[min(cursor + 1, len(curve) - 1), :2] - curve[cursor, :2]
         if float(np.linalg.norm(travel)) > 1.0e-4:
@@ -613,7 +746,7 @@ def _track_curve(model, dynamics: _Dynamics, start, goal, curve: np.ndarray, sce
             steer = math.atan2(yaw_rate * float(model.wheelbase), max(command_speed, 0.25))
             raw = np.array([max(float(limits["u_min"][0]), command_speed), steer])
         else:
-            yaw_rate = float(np.clip(1.8 * error + feedforward, -yaw_cap, yaw_cap))
+            yaw_rate = float(np.clip(2.0 * error + feedforward, -yaw_cap, yaw_cap))
             raw = np.array([max(float(limits["u_min"][0]), command_speed), yaw_rate])
         applied, nxt = dynamics.step(state, raw, previous)
         # Heading matters for a capsule. scene.hits assumes yaw 0 and rejects a clear Ackermann pose.
@@ -637,68 +770,84 @@ def _track_curve(model, dynamics: _Dynamics, start, goal, curve: np.ndarray, sce
         previous = applied
         state = nxt
         if cursor >= len(curve) - 2 and _pose_close(state, goal, position_tol, heading_tol):
-            if name not in {"UnicycleKinematicModel", "IcrSkidSteerModel"}:
+            if name not in {"UnicycleKinematicModel", "IcrSkidSteerModel", "AckermannModel"}:
                 break
             curr_dist = math.hypot(float(goal[0] - state[0]), float(goal[1] - state[1]))
             curr_yaw = abs(_wrap(float(goal[2] - state[2])))
-            if curr_dist <= 0.06 and curr_yaw <= 0.12:
+            if name == "AckermannModel":
+                if curr_dist <= 0.10 and curr_yaw <= 0.08:
+                    break
+            elif curr_dist <= 0.06 and curr_yaw <= 0.12:
                 break
             prev_dist = math.hypot(float(goal[0] - states[-2][0]), float(goal[1] - states[-2][1]))
             if curr_dist > prev_dist + 1.0e-3:
-                states.pop()
-                commands.pop()
-                state = states[-1]
-                break
+                if name != "AckermannModel" or curr_yaw <= 0.12:
+                    states.pop()
+                    commands.pop()
+                    state = states[-1]
+                    break
     if not _pose_close(state, goal, position_tol, heading_tol):
         return None
     return np.vstack(states), np.vstack(commands)
 
 
 def _curvature_smooth(curve: np.ndarray, scene: Scene) -> np.ndarray:
-    """Nudge interior samples sideways to cut curvature spikes without entering obstacles."""
+    """Fast vectorized Laplacian + ESDF-push smoother (no finite-diff L-BFGS-B)."""
 
-    if curve is None or len(curve) < 8:
+    if curve is None or len(curve) < 8 or scene.centers.size == 0:
         return curve
     points = np.asarray(curve[:, :2], dtype=float)
     gaps = np.linalg.norm(np.diff(points, axis=0), axis=1)
     distance = np.concatenate(([0.0], np.cumsum(gaps)))
-    if distance[-1] < 0.4:
+    total_len = float(distance[-1])
+    if total_len < 0.4:
         return curve
-    count = int(min(14, max(6, len(points) // 6)))
-    grid = np.linspace(0.0, distance[-1], count)
+    count = int(min(44, max(12, round(total_len / 0.14))))
+    grid = np.linspace(0.0, total_len, count)
     base = np.column_stack((np.interp(grid, distance, points[:, 0]), np.interp(grid, distance, points[:, 1])))
-    tangent = np.gradient(base, axis=0)
-    norm = np.maximum(np.linalg.norm(tangent, axis=1), 1.0e-6)
-    normal = np.column_stack((-tangent[:, 1] / norm, tangent[:, 0] / norm))
-
-    def bend(offsets: np.ndarray) -> float:
-        moved = base.copy()
-        moved[1:-1] += offsets[:, None] * normal[1:-1]
+    moved = base.copy()
+    safe_band = 0.14
+    eps = 0.06
+    for _ in range(14):
+        lap = 0.5 * (moved[:-2] + moved[2:]) - moved[1:-1]
+        moved[1:-1] += 0.28 * lap
         step = np.gradient(moved, axis=0)
-        heading = np.unwrap(np.arctan2(step[:, 1], step[:, 0]))
-        kappa = np.gradient(heading)
-        dkappa = np.diff(kappa)
         yaw = np.arctan2(step[:, 1], step[:, 0])
         gap = scene.clearance_poses(moved, yaw)
-        penalty = np.sum(np.square(np.minimum(gap - 0.12, 0.0)))
-        return float(np.sum(kappa * kappa) + 0.35 * np.sum(dkappa * dkappa) + 80.0 * penalty)
-
-    try:
-        from scipy.optimize import minimize
-
-        solved = minimize(bend, np.zeros(count - 2), method="L-BFGS-B", bounds=[(-0.35, 0.35)] * (count - 2), options={"maxiter": 18, "ftol": 1.0e-4})
-        offsets = solved.x if solved.success or np.all(np.isfinite(solved.x)) else np.zeros(count - 2)
-    except Exception:
-        return curve
-    moved = base.copy()
-    moved[1:-1] += np.asarray(offsets, dtype=float)[:, None] * normal[1:-1]
+        close = gap[1:-1] < safe_band
+        if np.any(close):
+            idx = np.nonzero(close)[0] + 1
+            pts = moved[idx]
+            gx = (
+                scene._esdf_lookup(pts + np.array([eps, 0.0]))
+                - scene._esdf_lookup(pts - np.array([eps, 0.0]))
+            ) / (2.0 * eps)
+            gy = (
+                scene._esdf_lookup(pts + np.array([0.0, eps]))
+                - scene._esdf_lookup(pts - np.array([0.0, eps]))
+            ) / (2.0 * eps)
+            gnorm = np.hypot(gx, gy)
+            valid = gnorm > 1.0e-5
+            push = np.minimum(0.08, safe_band - gap[idx])
+            if np.any(valid):
+                moved[idx[valid], 0] += push[valid] * (gx[valid] / gnorm[valid])
+                moved[idx[valid], 1] += push[valid] * (gy[valid] / gnorm[valid])
+        # Keep displacement bounded relative to original curve.
+        shift = moved[1:-1] - base[1:-1]
+        shift_norm = np.linalg.norm(shift, axis=1)
+        over = shift_norm > 0.35
+        if np.any(over):
+            moved[1:-1][over] = base[1:-1][over] + shift[over] * (0.35 / shift_norm[over, None])
     step = np.gradient(moved, axis=0)
+    ds = np.maximum(np.linalg.norm(step, axis=1), 1.0e-3)
     yaw = np.arctan2(step[:, 1], step[:, 0])
     yaw[0] = float(curve[0, 2])
     yaw[-1] = float(curve[-1, 2])
-    kappa = np.gradient(np.unwrap(yaw))
+    kappa = np.gradient(np.unwrap(yaw)) / ds
     smoothed = np.column_stack((moved, yaw, kappa))
-    if not scene.path_clear(smoothed[:, :2], 0.12):
+    if not scene.path_clear(smoothed[:, :2], 0.10):
+        return curve
+    if scene.min_clearance(smoothed[:, :2]) < min(0.14, scene.min_clearance(curve[:, :2]) - 0.01):
         return curve
     return smoothed
 
@@ -718,39 +867,53 @@ def _replay_commands(model, dynamics, start, commands) -> np.ndarray:
 
 
 def _weaves(curve: np.ndarray, scene: Scene) -> bool:
-    """True when successive obstacles are passed on opposite sides."""
+    """True when successive obstacles are passed on opposite sides (rotation-invariant)."""
 
-    if scene.centers.size < 2:
+    if scene.centers.size < 2 or len(curve) < 2:
         return False
+    origin, forward, left, _ = _chord_frame(curve[0], curve[-1])
+    rel_obs = scene.centers - origin
+    obs_along = rel_obs @ forward
+    obs_across = rel_obs @ left
+    rel_curve = curve[:, :2] - origin
+    curve_along = rel_curve @ forward
+    curve_across = rel_curve @ left
     signs = []
-    for center in scene.centers[np.argsort(scene.centers[:, 0])]:
-        index = int(np.argmin(np.abs(curve[:, 0] - center[0])))
-        signs.append(float(np.sign(curve[index, 1] - center[1])))
-    return any(left * right < 0.0 for left, right in zip(signs, signs[1:]))
+    for idx in np.argsort(obs_along):
+        nearest = int(np.argmin(np.abs(curve_along - float(obs_along[idx]))))
+        signs.append(float(np.sign(float(curve_across[nearest]) - float(obs_across[idx]))))
+    return any(left_s * right_s < 0.0 for left_s, right_s in zip(signs, signs[1:]))
 
 
 def _try_curves(model, dynamics, start, goal, scene, curves, max_steps: int):
-    usable = [curve for curve in curves if scene.min_clearance(curve[:, :2]) > 0.2]
+    usable = [curve for curve in curves if scene.min_clearance(curve[:, :2]) > 0.10]
     if not usable:
         usable = list(curves)
 
-    def _length(curve: np.ndarray) -> float:
-        return float(np.sum(np.linalg.norm(np.diff(curve[:, :2], axis=0), axis=1)))
+    def _score(curve: np.ndarray) -> float:
+        length = float(np.sum(np.linalg.norm(np.diff(curve[:, :2], axis=0), axis=1)))
+        turn = float(np.sum(np.abs(np.diff(np.unwrap(curve[:, 2]))))) if len(curve) > 1 else 0.0
+        return length + 0.30 * turn
 
-    # One weave, then the two shortest clear curves. Tracking every weave blows the search budget.
+    # One weave, then the two shortest/smoothest clear curves.
     ordered = [curve for curve in curves if _weaves(curve, scene)][:1]
-    ordered.extend(sorted(usable, key=_length)[:2])
+    for candidate in sorted(usable, key=_score):
+        if len(ordered) >= 3:
+            break
+        if all(candidate is not existing for existing in ordered):
+            ordered.append(candidate)
     forward = np.array([math.cos(float(start[2])), math.sin(float(start[2]))])
     delta = np.asarray(goal[:2], dtype=float) - np.asarray(start[:2], dtype=float)
     distance = float(np.linalg.norm(delta))
     behind = distance > 0.4 and float(np.dot(delta, forward)) < -0.5 * distance
     allow_reverse = _allow_reverse(model, dynamics.limits)
     for curve in ordered:
-        candidates = [_curvature_smooth(curve, scene)]
-        if candidates[0] is not curve:
+        smoothed = _curvature_smooth(curve, scene) if scene.centers.size else curve
+        candidates = [smoothed]
+        if smoothed is not curve:
             candidates.append(curve)
         for candidate in candidates:
-            for scale in (1.0, 0.7):
+            for scale in (1.0, 0.7, 0.5):
                 tracked = _track_curve(model, dynamics, start, goal, candidate, scene, max_steps, scale)
                 if tracked is None:
                     continue
@@ -803,6 +966,7 @@ def _finish_pivot_approach(model, dynamics, state, goal, scene: Scene, max_extra
     if _plant(model) not in {"UnicycleKinematicModel", "IcrSkidSteerModel"}:
         return []
     limits = dynamics.limits
+    dt = max(float(model.dt), 1.0e-3)
     current = np.asarray(state, dtype=float).copy()
     if previous is None:
         previous = np.clip(np.zeros(model.n_input), limits["u_min"], limits["u_max"])
@@ -810,24 +974,28 @@ def _finish_pivot_approach(model, dynamics, state, goal, scene: Scene, max_extra
         previous = np.asarray(previous, dtype=float).reshape(model.n_input).copy()
     extra = []
     aligning = False
-    for _ in range(min(60, max(0, int(max_extra)))):
+    for _ in range(min(30, max(0, int(max_extra)))):
         dist = math.hypot(float(goal[0] - current[0]), float(goal[1] - current[1]))
         yaw_err = _wrap(float(goal[2]) - float(current[2]))
         if dist <= 0.04:
             aligning = True
         if aligning:
-            if abs(yaw_err) <= 0.03:
+            if abs(yaw_err) <= 0.04:
                 break
-            raw = np.array([0.0, float(np.clip(2.4 * yaw_err, limits["u_min"][1], limits["u_max"][1]))])
+            raw = np.array([0.0, float(np.clip(2.8 * yaw_err, limits["u_min"][1], limits["u_max"][1]))])
         else:
             bearing = math.atan2(float(goal[1] - current[1]), float(goal[0] - current[0]))
             err = _wrap(bearing - float(current[2]))
             if dist <= 0.08 and abs(err) > 1.2:
                 aligning = True
-                raw = np.array([0.0, float(np.clip(2.4 * yaw_err, limits["u_min"][1], limits["u_max"][1]))])
+                raw = np.array([0.0, float(np.clip(2.8 * yaw_err, limits["u_min"][1], limits["u_max"][1]))])
             else:
-                speed = 0.0 if abs(err) > 0.25 else min(float(limits["u_max"][0]), min(dist / max(float(model.dt), 1.0e-3), max(0.06, 1.2 * dist)))
-                yaw_rate = float(np.clip(2.4 * err, limits["u_min"][1], limits["u_max"][1]))
+                if abs(err) > 0.50:
+                    speed = 0.0
+                else:
+                    raw_speed = min(dist / dt, max(0.18, 2.0 * dist)) * max(0.30, math.cos(err))
+                    speed = min(float(limits["u_max"][0]), raw_speed)
+                yaw_rate = float(np.clip(2.8 * err, limits["u_min"][1], limits["u_max"][1]))
                 raw = np.array([max(float(limits["u_min"][0]), speed), yaw_rate])
         raw = np.clip(raw, previous + limits["du_min"], previous + limits["du_max"])
         raw = np.clip(raw, limits["u_min"], limits["u_max"])
@@ -838,6 +1006,58 @@ def _finish_pivot_approach(model, dynamics, state, goal, scene: Scene, max_extra
         previous = applied
         current = nxt
     return extra
+
+
+def _smooth_hybrid_commands(model, dynamics, start, goal, commands, scene: Scene, position_tol: float, heading_tol: float):
+    """Smooth piecewise-constant Hybrid A* primitives while preserving clearance and goal arrival."""
+
+    if _plant(model) == "MarineUSVModel" or len(commands) < 8:
+        return None
+    arr = np.asarray(commands, dtype=float)
+    if arr.ndim != 2 or arr.shape[0] < 8:
+        return None
+    # First try re-tracking the Hybrid A* centerline with smooth TOPP speed profiling.
+    raw_replay = _replay_commands(model, dynamics, start, arr)
+    if len(raw_replay) >= 8 and not scene.moving:
+        step_xy = np.gradient(raw_replay[:, :2], axis=0)
+        ds = np.maximum(np.linalg.norm(step_xy, axis=1), 1.0e-3)
+        yaw = np.asarray(raw_replay[:, 2], dtype=float)
+        kappa = np.gradient(np.unwrap(yaw)) / ds
+        hybrid_curve = np.column_stack((raw_replay[:, :2], yaw, kappa))
+        smoothed_curve = _curvature_smooth(hybrid_curve, scene)
+        tracked = _track_curve(model, dynamics, start, goal, smoothed_curve, scene, max(len(arr) + 20, 140), 1.0)
+        if tracked is not None:
+            t_states, t_cmds = tracked
+            if scene.min_clearance(t_states[:, :2], t_states[:, 2]) >= 0.0 and _pose_close(t_states[-1], goal, position_tol, heading_tol):
+                return t_states, list(t_cmds)
+    # Fallback: try progressively stronger zero-phase smoothing passes, accepting the smoothest feasible one.
+    limits = dynamics.limits
+    for passes in (10, 6, 3):
+        smoothed = arr.copy()
+        for _ in range(passes):
+            nxt = smoothed.copy()
+            nxt[1:-1] = 0.25 * smoothed[:-2] + 0.50 * smoothed[1:-1] + 0.25 * smoothed[2:]
+            smoothed = nxt
+        state = np.asarray(start, dtype=float).copy()
+        prev = _initial_input(model, limits)
+        applied_list = []
+        states = [state.copy()]
+        for cmd in smoothed:
+            applied, state = dynamics.step(state, cmd, prev)
+            applied_list.append(applied)
+            states.append(state.copy())
+            prev = applied
+        replayed = np.vstack(states)
+        if scene.moving:
+            times = np.arange(len(replayed)) * float(model.dt)
+            if float(np.min(scene.clearance_timed(replayed[:, :2], replayed[:, 2], times))) < 0.0:
+                continue
+        elif scene.min_clearance(replayed[:, :2], replayed[:, 2]) < 0.0:
+            continue
+        if not _pose_close(replayed[-1], goal, position_tol, heading_tol):
+            continue
+        return replayed, applied_list
+    return None
 
 
 def _align_commands(model, dynamics, state, goal, scene: Scene, position_tol: float, heading_tol: float, previous=None) -> list[np.ndarray]:
@@ -922,7 +1142,11 @@ def _hybrid(model, dynamics, start, goal, scene: Scene, max_steps: int, deadline
             shot_budget += 1
             shot = sample_dubins(node["state"][:3], goal[:3], radius, 0.18)
             if shot is not None and scene.path_clear(shot[:, :2], 0.18):
-                tracked = _track_curve(model, dynamics, start, goal, _stitch(nodes, index, shot), scene, max_steps, 1.0)
+                stitched = _stitch(nodes, index, shot)
+                smoothed_shot = _curvature_smooth(stitched, scene)
+                tracked = _track_curve(model, dynamics, start, goal, smoothed_shot, scene, max_steps, 1.0)
+                if tracked is None and smoothed_shot is not stitched:
+                    tracked = _track_curve(model, dynamics, start, goal, stitched, scene, max_steps, 1.0)
                 if tracked is not None:
                     return ("done", tracked), ""
         for primitive in primitives:
@@ -970,11 +1194,17 @@ def _hybrid(model, dynamics, start, goal, scene: Scene, max_steps: int, deadline
                 if homed is not None:
                     commands = _collect_commands(nodes, len(nodes) - 1)
                     commands.extend(homed)
+                    smoothed = _smooth_hybrid_commands(model, dynamics, start, goal, commands, scene, position_tol, heading_tol)
+                    if smoothed is not None:
+                        return ("done", smoothed), ""
                     replay = _replay_commands(model, dynamics, start, commands)
                     if scene.min_clearance(replay[:, :2], replay[:, 2]) >= 0.0 and _pose_close(replay[-1], goal, position_tol, heading_tol):
                         return ("done", (replay, commands)), ""
             if _pose_close(state, goal, position_tol, heading_tol):
                 commands = _collect_commands(nodes, len(nodes) - 1)
+                smoothed = _smooth_hybrid_commands(model, dynamics, start, goal, commands, scene, position_tol, heading_tol)
+                if smoothed is not None:
+                    return ("done", smoothed), ""
                 replay = _replay_commands(model, dynamics, start, commands)
                 if scene.min_clearance(replay[:, :2], replay[:, 2]) >= -1.0e-6 and _pose_close(replay[-1], goal, position_tol, heading_tol):
                     return ("done", (replay, commands)), ""
@@ -1167,7 +1397,9 @@ def plan_se2(
                 commands = stacked
                 replayed = approached
     heading_error = abs(_wrap(float(replayed[-1, 2]) - float(goal[2]))) if replayed.shape[1] > 2 else 0.0
-    if heading_error > 0.08 and not scene.moving and len(replayed) < int(max_steps):
+    align_gate = 0.02 if scene.corridor_half is not None else 0.08
+    align_tol = 0.015 if scene.corridor_half is not None else 0.05
+    if heading_error > align_gate and not scene.moving and len(replayed) < int(max_steps):
         extra = _align_commands(
             model,
             dynamics,
@@ -1175,7 +1407,7 @@ def plan_se2(
             goal,
             scene,
             position_tol,
-            0.05,
+            align_tol,
             None if len(commands) == 0 else np.asarray(commands)[-1],
         )
         if extra:
@@ -1185,20 +1417,28 @@ def plan_se2(
                 commands = stacked
                 replayed = aligned
     heading_error = abs(_wrap(float(replayed[-1, 2]) - float(goal[2]))) if replayed.shape[1] > 2 else 0.0
-    if scene.corridor_half is not None and heading_error > 0.35:
-        # The walls were built around the goal heading. A nose this far off
-        # leaves the corridor that heading describes.
-        return PlanResult(
-            False,
-            "no collision-free path within search budget",
-            empty_x,
-            empty_u,
-            np.zeros(1),
-            (time.perf_counter() - started) * 1000.0,
-            "se2_hybrid_astar",
-            -1.0,
+    if not scene.moving:
+        exact_scene = Scene(
+            obstacles,
             footprint.inflation_m,
+            corridor_half_width=corridor_half_width,
+            corridor_heading=float(replayed[-1, 2]) if (scene.corridor_half is not None and replayed.shape[1] > 2) else (float(goal[2]) if goal.size > 2 else 0.0),
+            corridor_origin=replayed[-1, :2] if scene.corridor_half is not None else goal[:2],
+            offsets_m=footprint.offsets_m,
         )
+        exact_clear = exact_scene.min_clearance(replayed[:, :2], replayed[:, 2] if replayed.shape[1] > 2 else None)
+        if exact_clear < -1.0e-6 or (scene.corridor_half is not None and heading_error > 0.35):
+            return PlanResult(
+                False,
+                "no collision-free path within search budget",
+                empty_x,
+                empty_u,
+                np.zeros(1),
+                (time.perf_counter() - started) * 1000.0,
+                "se2_hybrid_astar",
+                -1.0,
+                footprint.inflation_m,
+            )
     result = _finish("se2_hybrid_astar", replayed, np.vstack(commands), scene, footprint.inflation_m, started)
     result.t_ref = np.arange(len(replayed)) * float(model.dt)
     if scene.moving:
