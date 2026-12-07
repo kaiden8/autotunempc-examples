@@ -66,14 +66,18 @@ def stage_halfspaces(corridors, samples, obstacles, reach: float, dim: int, tube
 def _nearest_corridor(polys, ref: np.ndarray, dim: int):
     if not polys:
         return None
+    pt = np.asarray(ref[:dim], dtype=float)
     best = polys[0]
+    best_margin = float("-inf")
     best_distance = float("inf")
     for poly in polys:
         lower, upper = _box_bounds(poly, dim)
-        center = 0.5 * (lower[:2] + upper[:2])
-        distance = float(np.linalg.norm(center - ref[:2]))
-        if distance < best_distance:
+        margin = float(np.min(np.minimum(upper - pt, pt - lower)))
+        center = 0.5 * (lower[:dim] + upper[:dim])
+        distance = float(np.linalg.norm(center - pt))
+        if margin > best_margin + 1.0e-9 or (abs(margin - best_margin) <= 1.0e-9 and distance < best_distance):
             best = poly
+            best_margin = margin
             best_distance = distance
     return best
 

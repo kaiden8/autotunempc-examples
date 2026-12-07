@@ -456,11 +456,11 @@ def _topp(samples: np.ndarray, speed_cap: np.ndarray, accel: float) -> np.ndarra
     gap = np.linalg.norm(np.diff(samples[:, :2], axis=0), axis=1)
     gap = np.maximum(gap, 1.0e-4)
     forward = np.zeros(count)
-    forward[0] = min(float(speed_cap[0]), 0.15)
+    forward[0] = min(float(speed_cap[0]), 0.45)
     for index, step in enumerate(gap):
         forward[index + 1] = min(float(speed_cap[index + 1]), math.sqrt(forward[index] ** 2 + 2.0 * accel * step))
     backward = np.zeros(count)
-    backward[-1] = min(float(speed_cap[-1]), 0.12)
+    backward[-1] = min(float(speed_cap[-1]), 0.20)
     for index in range(count - 2, -1, -1):
         backward[index] = min(float(speed_cap[index]), math.sqrt(backward[index + 1] ** 2 + 2.0 * accel * gap[index]))
     return np.minimum(forward, backward)
@@ -542,7 +542,17 @@ def _track_curve(model, dynamics: _Dynamics, start, goal, curve: np.ndarray, sce
         if name == "MarineUSVModel" and local > 2 and float(np.linalg.norm(rest[local] - position)) > 0.8:
             local = 2
         cursor = min(len(curve) - 1, cursor + local)
-        ahead = 5 if name != "MarineUSVModel" else 3
+        if name == "MarineUSVModel":
+            ahead = 3
+        else:
+            local_kappa = float(np.max(np.abs(kappa[cursor:min(len(kappa), cursor + 5)])))
+            rem_pts = len(curve) - 1 - cursor
+            if rem_pts <= 3:
+                ahead = 1
+            elif local_kappa > 0.35 or rem_pts <= 6:
+                ahead = 2
+            else:
+                ahead = 5
         look = cursor
         # A long look-ahead cuts the corner of a weave and drives into the keep-out.
         if scene.centers.size and name != "MarineUSVModel":
@@ -569,13 +579,22 @@ def _track_curve(model, dynamics: _Dynamics, start, goal, curve: np.ndarray, sce
         else:
             desired_yaw = path_yaw
         error = _wrap(desired_yaw - float(state[2]))
-        command_speed = abs(float(speed[cursor]))
+        if cursor < len(curve) - 1:
+            seg = curve[cursor + 1, :2] - curve[cursor, :2]
+            seg_sq = float(np.dot(seg, seg))
+            alpha = float(np.clip(np.dot(position - curve[cursor, :2], seg) / seg_sq, 0.0, 1.0)) if seg_sq > 1.0e-8 else 0.0
+            command_speed = abs((1.0 - alpha) * float(speed[cursor]) + alpha * float(speed[cursor + 1]))
+        else:
+            command_speed = abs(float(speed[cursor]))
         if scene.centers.size and name != "MarineUSVModel" and abs(error) > 0.35:
             command_speed = min(command_speed, 0.15)
         if abs(error) > 0.6:
             command_speed = min(command_speed, 0.28 if name == "MarineUSVModel" else 0.2)
-        if goal_dist < 1.3:
-            command_speed = min(command_speed, max(0.18, 0.45 * goal_dist))
+        if name == "MarineUSVModel":
+            if goal_dist < 1.3:
+                command_speed = min(command_speed, max(0.18, 0.45 * goal_dist))
+        elif goal_dist < 0.8:
+            command_speed = min(command_speed, max(0.20, 0.90 * goal_dist))
         # A reversed Dubins curve stores the nose opposite the direction of travel.
         travel = curve[min(cursor + 1, len(curve) - 1), :2] - curve[cursor, :2]
         if float(np.linalg.norm(travel)) > 1.0e-4:
@@ -618,7 +637,18 @@ def _track_curve(model, dynamics: _Dynamics, start, goal, curve: np.ndarray, sce
         previous = applied
         state = nxt
         if cursor >= len(curve) - 2 and _pose_close(state, goal, position_tol, heading_tol):
-            break
+            if name not in {"UnicycleKinematicModel", "IcrSkidSteerModel"}:
+                break
+            curr_dist = math.hypot(float(goal[0] - state[0]), float(goal[1] - state[1]))
+            curr_yaw = abs(_wrap(float(goal[2] - state[2])))
+            if curr_dist <= 0.06 and curr_yaw <= 0.12:
+                break
+            prev_dist = math.hypot(float(goal[0] - states[-2][0]), float(goal[1] - states[-2][1]))
+            if curr_dist > prev_dist + 1.0e-3:
+                states.pop()
+                commands.pop()
+                state = states[-1]
+                break
     if not _pose_close(state, goal, position_tol, heading_tol):
         return None
     return np.vstack(states), np.vstack(commands)
@@ -765,6 +795,49 @@ def _home_to_goal(model, dynamics, state, goal, scene, previous, position_tol, h
         prev = applied
         current = nxt
     return extra if _pose_close(current, goal, position_tol, heading_tol) else None
+
+
+def _finish_pivot_approach(model, dynamics, state, goal, scene: Scene, max_extra: int, previous=None) -> list[np.ndarray]:
+    """Close residual XY offset and square up heading for pivot-capable ground robots."""
+
+    if _plant(model) not in {"UnicycleKinematicModel", "IcrSkidSteerModel"}:
+        return []
+    limits = dynamics.limits
+    current = np.asarray(state, dtype=float).copy()
+    if previous is None:
+        previous = np.clip(np.zeros(model.n_input), limits["u_min"], limits["u_max"])
+    else:
+        previous = np.asarray(previous, dtype=float).reshape(model.n_input).copy()
+    extra = []
+    aligning = False
+    for _ in range(min(60, max(0, int(max_extra)))):
+        dist = math.hypot(float(goal[0] - current[0]), float(goal[1] - current[1]))
+        yaw_err = _wrap(float(goal[2]) - float(current[2]))
+        if dist <= 0.04:
+            aligning = True
+        if aligning:
+            if abs(yaw_err) <= 0.03:
+                break
+            raw = np.array([0.0, float(np.clip(2.4 * yaw_err, limits["u_min"][1], limits["u_max"][1]))])
+        else:
+            bearing = math.atan2(float(goal[1] - current[1]), float(goal[0] - current[0]))
+            err = _wrap(bearing - float(current[2]))
+            if dist <= 0.08 and abs(err) > 1.2:
+                aligning = True
+                raw = np.array([0.0, float(np.clip(2.4 * yaw_err, limits["u_min"][1], limits["u_max"][1]))])
+            else:
+                speed = 0.0 if abs(err) > 0.25 else min(float(limits["u_max"][0]), min(dist / max(float(model.dt), 1.0e-3), max(0.06, 1.2 * dist)))
+                yaw_rate = float(np.clip(2.4 * err, limits["u_min"][1], limits["u_max"][1]))
+                raw = np.array([max(float(limits["u_min"][0]), speed), yaw_rate])
+        raw = np.clip(raw, previous + limits["du_min"], previous + limits["du_max"])
+        raw = np.clip(raw, limits["u_min"], limits["u_max"])
+        applied, nxt = dynamics.step(current, raw, previous)
+        if bool(scene.hits_poses(nxt[:2].reshape(1, 2), np.array([float(nxt[2])]))[0]):
+            break
+        extra.append(applied)
+        previous = applied
+        current = nxt
+    return extra
 
 
 def _align_commands(model, dynamics, state, goal, scene: Scene, position_tol: float, heading_tol: float, previous=None) -> list[np.ndarray]:
@@ -1074,6 +1147,25 @@ def plan_se2(
                 footprint.inflation_m,
             )
         replayed = states
+    pos_error = math.hypot(float(replayed[-1, 0] - goal[0]), float(replayed[-1, 1] - goal[1]))
+    if pos_error > 0.06 and not scene.moving and len(replayed) < int(max_steps):
+        approach = _finish_pivot_approach(
+            model,
+            dynamics,
+            replayed[-1],
+            goal,
+            scene,
+            int(max_steps) - len(replayed),
+            None if len(commands) == 0 else np.asarray(commands)[-1],
+        )
+        if approach:
+            stacked = np.vstack((np.asarray(commands, dtype=float), np.vstack(approach)))
+            approached = _replay_commands(model, dynamics, start, stacked)
+            new_err = math.hypot(float(approached[-1, 0] - goal[0]), float(approached[-1, 1] - goal[1]))
+            new_yaw = abs(_wrap(float(approached[-1, 2]) - float(goal[2]))) if approached.shape[1] > 2 else 0.0
+            if new_err < pos_error - 0.01 and new_yaw <= 0.06 and scene.min_clearance(approached[:, :2], approached[:, 2]) >= -1.0e-6:
+                commands = stacked
+                replayed = approached
     heading_error = abs(_wrap(float(replayed[-1, 2]) - float(goal[2]))) if replayed.shape[1] > 2 else 0.0
     if heading_error > 0.08 and not scene.moving and len(replayed) < int(max_steps):
         extra = _align_commands(
@@ -1120,9 +1212,15 @@ def plan_se2(
 def _corridor_chain(states: np.ndarray, pad: float) -> list[dict]:
     if len(states) == 0:
         return []
-    stride = max(1, len(states) // 10)
+    step_limit = max(0.10, 0.45 * float(pad))
     boxes = []
-    for row in states[::stride]:
+    last = None
+    for row in states:
         center = np.asarray(row[:2], dtype=float)
-        boxes.append(halfspaces_from_box(center - pad, center + pad))
+        if last is None or float(np.max(np.abs(center - last))) >= step_limit:
+            boxes.append(halfspaces_from_box(center - pad, center + pad))
+            last = center
+    final = np.asarray(states[-1, :2], dtype=float)
+    if last is None or float(np.max(np.abs(final - last))) > 1.0e-6:
+        boxes.append(halfspaces_from_box(final - pad, final + pad))
     return boxes

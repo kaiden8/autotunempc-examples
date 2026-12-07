@@ -49,7 +49,7 @@ CORRIDOR_RHO_LIN = 200.0
 CORRIDOR_RHO_QUAD = 80.0
 OBSTACLE_RHO_LIN = 10000.0
 OBSTACLE_RHO_QUAD = 1000.0
-ENABLE_DISTURBANCE_OBSERVER = False
+ENABLE_DISTURBANCE_OBSERVER = True
 OBSERVER_GAIN = 0.25
 OBSERVER_CLIP = [0.5, 0.5, 0.35]
 OBSERVER_LPF_ALPHA = 0.4665119089088967
@@ -1417,6 +1417,7 @@ class FieldController(MPCController):
     def __init__(self):
         super().__init__()
         self._warm = None
+        self._plan_window = None
         if SAFE_CORRIDORS:
             self._safe_A = np.zeros((N_SAFE * SAFE_DIM, horizon + 1))
             self._safe_b = np.full((N_SAFE, horizon + 1), 1.0e6)
@@ -1429,23 +1430,30 @@ class FieldController(MPCController):
         if self._delay:
             state0, previous = _advance_delay(self._flow, state0, disturbance, self._delay)
             reference = unwrap_reference(state0, x_ref)
-        preview_pair = _horizon_preview(int(getattr(self, "_preview_step", 0) or 0), state0, float(getattr(self, "_preview_arc", 0.0) or 0.0))
-        if preview_pair is None:
-            if nonlinear:
-                xs, us, ok = _solve_steady(self._steady, self._flow, reference, disturbance)
-            else:
-                xs, us, ok = _equilibrium_linear(reference, disturbance)
-            if not ok:
-                xs = reference
-                us = np.zeros(NU)
-            state_rows = np.tile(xs, (horizon + 1, 1))
-            input_rows = np.tile(us, (horizon, 1))
-        else:
-            state_rows = np.asarray(preview_pair[0], dtype=float)
-            input_rows = np.asarray(preview_pair[1], dtype=float)
-            self._preview_arc = float(preview_pair[2])
+        plan_window = getattr(self, "_plan_window", None)
+        if plan_window is not None:
+            state_rows = np.asarray(plan_window[0], dtype=float)
+            input_rows = np.asarray(plan_window[1], dtype=float)
             xs = np.asarray(state_rows[-1], dtype=float)
             us = np.asarray(input_rows[0], dtype=float)
+        else:
+            preview_pair = _horizon_preview(int(getattr(self, "_preview_step", 0) or 0), state0, float(getattr(self, "_preview_arc", 0.0) or 0.0))
+            if preview_pair is None:
+                if nonlinear:
+                    xs, us, ok = _solve_steady(self._steady, self._flow, reference, disturbance)
+                else:
+                    xs, us, ok = _equilibrium_linear(reference, disturbance)
+                if not ok:
+                    xs = reference
+                    us = np.zeros(NU)
+                state_rows = np.tile(xs, (horizon + 1, 1))
+                input_rows = np.tile(us, (horizon, 1))
+            else:
+                state_rows = np.asarray(preview_pair[0], dtype=float)
+                input_rows = np.asarray(preview_pair[1], dtype=float)
+                self._preview_arc = float(preview_pair[2])
+                xs = np.asarray(state_rows[-1], dtype=float)
+                us = np.asarray(input_rows[0], dtype=float)
         forecast = np.tile(disturbance, (horizon, 1))
         parameter = np.concatenate(
             [
@@ -1741,7 +1749,7 @@ def main():
             state = self._x if solve_state is None else solve_state
             result = self._rt.solve(state, reference, self._u_prev, None)
             prediction = None if result.state_prediction is None else np.asarray(result.state_prediction, dtype=float)
-            return np.asarray(result.u0, dtype=float), {"success": bool(result.success), "prediction": prediction}
+            return np.asarray(result.u0, dtype=float), {"success": bool(result.success), "prediction": prediction, "solve_time_s": float(getattr(result, "solve_time_ms", 0.0) or 0.0) * 1.0e-3}
 
         def _warn_stale(self, now, text):
             if self._odom_warn_s is None or float(now) - float(self._odom_warn_s) >= 1.0:
@@ -1849,12 +1857,99 @@ def main():
                 return self._terminal_reference()
             return self._goal_reference(self._path_poses[ahead].pose)
 
+        def _build_horizon_window(self, state0):
+            if len(self._path_poses) < 2:
+                return None
+            n_poses = len(self._path_poses)
+            best = 0
+            best_distance = 1.0e18
+            for index, pose in enumerate(self._path_poses):
+                dx = float(pose.pose.position.x) - float(state0[0])
+                dy = float(pose.pose.position.y) - float(state0[1] if NX > 1 else 0.0)
+                distance = dx * dx + dy * dy
+                if distance < best_distance:
+                    best = index
+                    best_distance = distance
+            terminal = self._terminal_reference()
+            state_rows = np.zeros((horizon + 1, NX), dtype=float)
+            prev_yaw = float(state0[HEADING_INDEX]) if int(HEADING_INDEX) >= 0 else 0.0
+            for knot in range(horizon + 1):
+                idx = min(n_poses - 1, best + knot)
+                if idx >= n_poses - 1:
+                    row = np.array(terminal, dtype=float, copy=True)
+                else:
+                    row = np.array(self._goal_reference(self._path_poses[idx].pose), dtype=float, copy=True)
+                if int(HEADING_INDEX) >= 0:
+                    h_idx = int(HEADING_INDEX)
+                    delta = (float(row[h_idx]) - prev_yaw + math.pi) % (2.0 * math.pi) - math.pi
+                    row[h_idx] = prev_yaw + delta
+                    prev_yaw = float(row[h_idx])
+                state_rows[knot] = row
+            input_rows = np.zeros((horizon, NU), dtype=float)
+            if HOVER_SAFE:
+                hover_u = np.array(HOVER_COMMAND, dtype=float).reshape(NU)
+                input_rows[:] = hover_u
+            elif NX >= 2 and NU >= 1:
+                low = np.asarray(u_min, dtype=float).reshape(NU)
+                high = np.asarray(u_max, dtype=float).reshape(NU)
+                dt_val = max(float(dt), 1.0e-3)
+                for knot in range(horizon):
+                    dx = float(state_rows[knot + 1, 0] - state_rows[knot, 0])
+                    dy = float(state_rows[knot + 1, 1] - state_rows[knot, 1])
+                    speed = math.hypot(dx, dy) / dt_val
+                    if int(HEADING_INDEX) >= 0:
+                        h_idx = int(HEADING_INDEX)
+                        yaw = float(state_rows[knot, h_idx])
+                        if dx * math.cos(yaw) + dy * math.sin(yaw) < 0.0:
+                            speed = -speed
+                        yaw_rate = float(state_rows[knot + 1, h_idx] - state_rows[knot, h_idx]) / dt_val
+                    else:
+                        yaw_rate = 0.0
+                    cmd = np.zeros(NU, dtype=float)
+                    cmd[0] = speed
+                    if NU > 1:
+                        if PLANT_ID == "ackermann" and abs(speed) >= 0.05:
+                            wb = float(globals().get("WHEELBASE", 0.3) or 0.3)
+                            cmd[1] = math.atan(wb * yaw_rate / speed)
+                        else:
+                            cmd[1] = yaw_rate
+                    input_rows[knot] = np.clip(cmd, low, high)
+            # Nonholonomic forward-only terminal KKT recovery: if at path tail with
+            # residual position error > goal_pos_tol, aim heading along goal bearing
+            # instead of locking onto goal_yaw with a pure lateral offset.
+            if (
+                PLANT_ID in ("unicycle_kinematics", "icr_skid_steer")
+                and int(HEADING_INDEX) >= 0
+                and NX >= 3
+                and NU >= 2
+                and float(np.asarray(u_min, dtype=float).reshape(NU)[0]) >= -1.0e-6
+                and best >= n_poses - 3
+            ):
+                dx_g = float(terminal[0] - state0[0])
+                dy_g = float(terminal[1] - state0[1])
+                pos_err = math.hypot(dx_g, dy_g)
+                pos_gate = max(0.05, float(self._goal_pos_tol))
+                if pos_err > pos_gate:
+                    h_idx = int(HEADING_INDEX)
+                    bearing = math.atan2(dy_g, dx_g)
+                    cur_yaw = float(state0[h_idx])
+                    b_err = (bearing - cur_yaw + math.pi) % (2.0 * math.pi) - math.pi
+                    target_yaw = cur_yaw + b_err
+                    low = np.asarray(u_min, dtype=float).reshape(NU)
+                    high = np.asarray(u_max, dtype=float).reshape(NU)
+                    state_rows[:, h_idx] = target_yaw
+                    v_ff = 0.0 if abs(b_err) > 0.35 else min(0.35, pos_err / max(float(dt) * 4.0, 0.1))
+                    w_ff = float(np.clip(2.0 * b_err, low[1], high[1]))
+                    input_rows[:, 0] = float(np.clip(v_ff, low[0], high[0]))
+                    input_rows[:, 1] = w_ff
+            return state_rows, input_rows
+
         def _publish_horizon(self, prediction):
             if prediction is None or self._horizon_pub is None:
                 return
             message = Path()
             message.header.stamp = self.get_clock().now().to_msg()
-            message.header.frame_id = "odom"
+            message.header.frame_id = str(self.get_parameter("odom_frame").value) or "odom"
             for row in np.asarray(prediction, dtype=float):
                 pose = PoseStamped()
                 pose.header = message.header
@@ -1954,7 +2049,7 @@ def main():
                 self._controller.reset_delay()
                 self._publish(command)
                 self._u_prev = finite_command(command, command)
-                self.get_logger().warning("blocked goal; publishing the safe stop on /cmd_vel")
+                self.get_logger().warning("blocked goal; publishing the safe stop on /cmd_vel", throttle_duration_sec=1.0)
                 return
             guarded = command_after_watchdog(now, self._odom_seen, self._limit, self._u_prev)
             if self._odom_seen is None or (now - self._odom_seen) > self._limit:
@@ -2014,6 +2109,7 @@ def main():
                 return
             self._goal_latched = False
             backend = str(self.get_parameter("solver_backend").value)
+            self._controller._plan_window = self._build_horizon_window(solve_state)
             if backend in ("sqp_rti", "fatrop") or _as_bool(self.get_parameter("codegen").value):
                 command, info = self._rt_step(reference, backend, solve_state)
             else:

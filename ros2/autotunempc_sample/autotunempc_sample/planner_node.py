@@ -186,7 +186,7 @@ def main():
         def _publish_path(self, states):
             message = Path()
             message.header.stamp = self.get_clock().now().to_msg()
-            message.header.frame_id = "odom"
+            message.header.frame_id = str(self.get_parameter("odom_frame").value) or "odom"
             for row in np.asarray(states, dtype=float):
                 pose = PoseStamped()
                 pose.header = message.header
@@ -243,7 +243,7 @@ def main():
                     self._goal,
                     self._obstacles,
                     step,
-                    max_steps=80,
+                    max_steps=140,
                     deadline_s=1.0,
                 )
                 ok = Bool()
@@ -255,7 +255,7 @@ def main():
                     ok.data = self._loop.tail is not None and not self._loop.blocked
                     if ok.data:
                         self._publish_corridors(self._loop.tail, step)
-                    self.get_logger().warning("replan failed: %s" % (result.reason or "infeasible"))
+                    self.get_logger().warning("replan failed: %s" % (result.reason or "infeasible"), throttle_duration_sec=1.0)
                 self._ok_pub.publish(ok)
             finally:
                 self._busy = False

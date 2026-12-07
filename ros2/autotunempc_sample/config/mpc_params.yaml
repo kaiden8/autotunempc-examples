@@ -1,6 +1,6 @@
 mpc_controller:
   ros__parameters:
-    engine_commit: "74298f068ffef64b8eeda18d0489c4b99b97cb1f"
+    engine_commit: "deee3f19e73f3d25d3e517737243fcad028d2bb5"
     plant: "UnicycleKinematicModel"
     dt: 0.1
     horizon: 12
@@ -10,7 +10,7 @@ mpc_controller:
     enable_stamped_cmd_vel: false
     cmd_vel_frame_id: "base_link"
     actuator_delay_steps: 0
-    enable_disturbance_observer: false
+    enable_disturbance_observer: true
     observer_gain: 0.25
     d_hat_lpf_cutoff_hz: 1.0
     d_hat_lpf_alpha: 0.0
