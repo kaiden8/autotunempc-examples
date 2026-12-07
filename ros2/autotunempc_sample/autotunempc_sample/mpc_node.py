@@ -634,11 +634,15 @@ class MPCController:
         decision = np.asarray(solved["x"], dtype=float).reshape(-1)
         input_flat = decision[NX * (horizon + 1) : NX * (horizon + 1) + NU * horizon]
         u0 = input_flat[:NU].copy()
+        control_horizon = None
+        if input_flat.size == NU * horizon and np.all(np.isfinite(input_flat)):
+            control_horizon = np.array(input_flat, dtype=float).reshape((NU, horizon), order="F").T
         info = {
             "status": stats.get("return_status"),
             "success": bool(stats.get("success")),
             "solve_time_s": elapsed,
             "iter_count": stats.get("iter_count"),
+            "control_horizon": control_horizon,
         }
         if self._delay:
             _push_delay(self._delay, u0)
@@ -1388,16 +1392,22 @@ def fallback_command(command, failed, count, limit):
 
 
 def safe_command(controller, state, reference, previous, state_bias=None):
-    """One IPOPT step. Infeasible, NaN, and exceptions hold the last finite command."""
+    """One IPOPT step. Invalid state, infeasible, NaN, and exceptions hold the last finite command."""
 
     previous = np.zeros(NU) if previous is None else np.asarray(previous, dtype=float).reshape(NU)
     if not np.all(np.isfinite(previous)):
         previous = np.zeros(NU)
     try:
+        checked_state = np.asarray(state, dtype=float).reshape(NX)
+    except (TypeError, ValueError):
+        return previous.copy(), {"success": False, "fallback": "invalid_state", "status": "InvalidState"}
+    if not np.all(np.isfinite(checked_state)):
+        return previous.copy(), {"success": False, "fallback": "invalid_state", "status": "NonFiniteState"}
+    try:
         if state_bias is None:
-            command, info = controller.step(state, reference, previous)
+            command, info = controller.step(checked_state, reference, previous)
         else:
-            command, info = controller.step(state, reference, previous, state_bias)
+            command, info = controller.step(checked_state, reference, previous, state_bias)
     except Exception as exc:
         return previous.copy(), {"success": False, "fallback": "exception", "status": type(exc).__name__}
     info = info if isinstance(info, dict) else {}
@@ -1408,6 +1418,7 @@ def safe_command(controller, state, reference, previous, state_bias=None):
         "success": False,
         "fallback": "infeasible",
         "status": str(info.get("status") or ""),
+        "solve_time_s": float(info.get("solve_time_s") or 0.0),
     }
 
 
@@ -1516,15 +1527,19 @@ class FieldController(MPCController):
         state_count = NX * (horizon + 1)
         input_flat = decision[state_count : state_count + NU * horizon]
         u0 = finite_command(input_flat[:NU], previous)
+        control_horizon = None
+        if input_flat.size == NU * horizon and np.all(np.isfinite(input_flat)):
+            control_horizon = np.array(input_flat, dtype=float).reshape((NU, horizon), order="F").T
         prediction = None
         if decision.size >= state_count and np.all(np.isfinite(decision[:state_count])):
             prediction = np.array(decision[:state_count], dtype=float).reshape((NX, horizon + 1), order="F").T
         info = {
             "status": stats.get("return_status"),
-            "success": bool(stats.get("success")) and np.all(np.isfinite(u0)),
+            "success": bool(stats.get("success") and np.all(np.isfinite(u0))),
             "solve_time_s": elapsed,
             "iter_count": stats.get("iter_count"),
             "prediction": prediction,
+            "control_horizon": control_horizon,
         }
         if self._delay:
             _push_delay(self._delay, u0)
@@ -1567,15 +1582,35 @@ def main():
         _String = None
         _Marker = None
         _MarkerArray = None
+    try:
+        from diagnostic_msgs.msg import DiagnosticArray as _DiagArray, DiagnosticStatus as _DiagStatus, KeyValue as _KeyValue
+    except Exception:
+        _DiagArray = None
+        _DiagStatus = None
+        _KeyValue = None
+
+    from autotunempc_sample.field_guards import (
+        HEALTH_BLOCKED,
+        HEALTH_ESTOP,
+        HEALTH_ODOM_TIMEOUT,
+        HEALTH_OK,
+        HEALTH_SHIFTED_FALLBACK,
+        OdomWatchdog,
+        ShiftedHorizonFallback,
+        format_health_payload,
+    )
 
     class MpcNode(rclpy.node.Node):
-        """/odom and /plan in, /cmd_vel out. Stale odometry publishes zeros."""
+        """/odom and /plan in, /cmd_vel and /mpc/health out. Watchdog + shifted-horizon fallback."""
 
         def __init__(self):
             super().__init__("mpc_controller")
             self.declare_parameter("odom_timeout_s", 0.15)
+            self.declare_parameter("odom_recovery_samples", 3)
             self.declare_parameter("odom_qos", "sensor_data")
             self.declare_parameter("max_fallback_steps", int(MAX_FALLBACK_STEPS))
+            self.declare_parameter("solve_overrun_s", 0.0)
+            self.declare_parameter("health_topic", "/mpc/health")
             self.declare_parameter("odom_topic", "/odom")
             self.declare_parameter("path_topic", "/plan")
             self.declare_parameter("cmd_vel_topic", "/cmd_vel")
@@ -1596,8 +1631,19 @@ def main():
             self.declare_parameter("goal_yaw_tol", 0.08)
             self.declare_parameter("goal_reengage_factor", 1.5)
             self._limit = float(self.get_parameter("odom_timeout_s").value)
+            self._odom_recovery_samples = max(1, int(self.get_parameter("odom_recovery_samples").value))
             self._max_fallback = max(0, int(self.get_parameter("max_fallback_steps").value))
+            self._solve_overrun_s = max(0.0, float(self.get_parameter("solve_overrun_s").value))
             self._fallback_count = 0
+            self._watchdog = OdomWatchdog(
+                timeout_s=self._limit,
+                recovery_samples=self._odom_recovery_samples,
+            )
+            self._fallback = ShiftedHorizonFallback()
+            self._health_state = HEALTH_ODOM_TIMEOUT
+            self._health_reason = "waiting_for_odom"
+            self._solve_ms_window = []
+            self._wcet_ms = 0.0
             self._stamped = bool(self.get_parameter("enable_stamped_cmd_vel").value)
             base_frame = str(self.get_parameter("base_frame").value) or "base_link"
             self._frame_id = str(self.get_parameter("cmd_vel_frame_id").value) or base_frame
@@ -1693,6 +1739,17 @@ def main():
                 self._stamp_type = None
                 self._cmd = self.create_publisher(Twist, topic, 10)
             self._horizon_pub = self.create_publisher(Path, "/mpc/horizon", 10)
+            health_topic = str(self.get_parameter("health_topic").value) or "/mpc/health"
+            self._health_pub = (
+                self.create_publisher(_String, health_topic, 10)
+                if _String is not None
+                else None
+            )
+            self._diag_pub = (
+                self.create_publisher(_DiagArray, "/diagnostics", 10)
+                if _DiagArray is not None
+                else None
+            )
             self._visuals_pub = (
                 self.create_publisher(_MarkerArray, "/mpc/visuals", 10)
                 if _MarkerArray is not None
@@ -1712,6 +1769,7 @@ def main():
                     self._thrust_type = None
             rate = float(self.get_parameter("control_rate_hz").value)
             period = float(dt) if rate < 5.0 else 1.0 / min(50.0, rate)
+            self._period = float(period)
             self.add_on_set_parameters_callback(self._on_set_parameters)
             self.create_timer(period, self._on_timer)
 
@@ -1720,7 +1778,15 @@ def main():
 
             for item in updates:
                 if item.name == "odom_timeout_s":
-                    self._limit = float(item.value)
+                    self._limit = max(1.0e-3, float(item.value))
+                    self._watchdog.timeout_s = self._limit
+                elif item.name == "odom_recovery_samples":
+                    self._odom_recovery_samples = max(1, int(item.value))
+                    self._watchdog.recovery_samples = self._odom_recovery_samples
+                elif item.name == "solve_overrun_s":
+                    self._solve_overrun_s = max(0.0, float(item.value))
+                elif item.name == "max_fallback_steps":
+                    self._max_fallback = max(0, int(item.value))
                 elif item.name == "observer_gain" and self._offset.observer is not None:
                     self._offset.observer.gain = float(item.value)
                 elif item.name == "transport_delay_s":
@@ -1770,7 +1836,13 @@ def main():
             state = self._x if solve_state is None else solve_state
             result = self._rt.solve(state, reference, self._u_prev, None)
             prediction = None if result.state_prediction is None else np.asarray(result.state_prediction, dtype=float)
-            return np.asarray(result.u0, dtype=float), {"success": bool(result.success), "prediction": prediction, "solve_time_s": float(getattr(result, "solve_time_ms", 0.0) or 0.0) * 1.0e-3}
+            ctrl_h = None if getattr(result, "control_horizon", None) is None else np.asarray(result.control_horizon, dtype=float)
+            return np.asarray(result.u0, dtype=float), {
+                "success": bool(result.success),
+                "prediction": prediction,
+                "control_horizon": ctrl_h,
+                "solve_time_s": float(getattr(result, "solve_time_ms", 0.0) or 0.0) * 1.0e-3,
+            }
 
         def _warn_stale(self, now, text):
             if self._odom_warn_s is None or float(now) - float(self._odom_warn_s) >= 1.0:
@@ -1801,23 +1873,39 @@ def main():
 
         def _mark_odom(self, stamp):
             stamped = _stamp_seconds(stamp)
-            self._odom_seen = stamped if stamped > 0.0 else self._clock_s()
+            seen = stamped if stamped > 0.0 else self._clock_s()
+            self._odom_seen = seen
+            return seen
 
         def _on_odom(self, msg):
-            self._mark_odom(msg.header.stamp)
+            stamped = _stamp_seconds(msg.header.stamp)
+            stamp_s = stamped if stamped > 0.0 else self._clock_s()
             if HOVER_SAFE and NX >= 6:
                 pose = msg.pose.pose.position
                 vel = msg.twist.twist.linear
+                if not self._watchdog.on_odom(stamp_s, [pose.x, pose.y, pose.z], [vel.x, vel.y, vel.z]):
+                    self._warn_stale(stamp_s, "rejected invalid or spiked /odom sample")
+                    return
+                self._odom_seen = stamp_s
                 self._fill_navigation(pose.x, pose.y, pose.z, vel.x, vel.y, vel.z)
                 return
             pose = msg.pose.pose
+            yaw = _yaw_from_quaternion(pose.orientation)
+            twist = msg.twist.twist
+            if not self._watchdog.on_odom(
+                stamp_s,
+                [pose.position.x, pose.position.y, yaw],
+                [twist.linear.x, twist.linear.y, twist.angular.z],
+            ):
+                self._warn_stale(stamp_s, "rejected invalid or spiked /odom sample")
+                return
+            self._odom_seen = stamp_s
             if NX >= 1:
                 self._x[0] = float(pose.position.x)
             if NX >= 2:
                 self._x[1] = float(pose.position.y)
             if NX >= 3:
-                self._x[2] = _yaw_from_quaternion(pose.orientation)
-            twist = msg.twist.twist
+                self._x[2] = yaw
             filtered = filter_twist(self._twist, [twist.linear.x, twist.linear.y, twist.angular.z])
             self._twist = filtered
             if NX >= 6:
@@ -1834,9 +1922,13 @@ def main():
         def _on_px4(self, msg):
             # PX4 stamps microseconds on the system clock. Receipt time on the
             # node clock stays consistent when use_sim_time is on.
-            self._odom_seen = self._clock_s()
+            now_s = self._clock_s()
             position = list(msg.position)
             velocity = list(msg.velocity)
+            if not self._watchdog.on_odom(now_s, position[:3], velocity[:3]):
+                self._warn_stale(now_s, "rejected invalid or spiked PX4 odometry sample")
+                return
+            self._odom_seen = now_s
             self._fill_navigation(position[0], position[1], position[2], velocity[0], velocity[1], velocity[2])
 
         def _on_path(self, msg):
@@ -1948,18 +2040,18 @@ def main():
                     dx_g = float(terminal[0] - self._x[0])
                     dy_g = float(terminal[1] - self._x[1])
                     pos_err = math.hypot(dx_g, dy_g)
-                    pos_gate = max(0.03, float(self._goal_pos_tol))
+                    pos_gate = max(0.055, float(self._goal_pos_tol) * 1.4)
                     if pos_err > pos_gate:
                         h_idx = int(HEADING_INDEX)
                         cur_yaw = float(self._x[h_idx])
                         bearing = math.atan2(dy_g, dx_g)
                         b_err = (bearing - cur_yaw + math.pi) % (2.0 * math.pi) - math.pi
-                        if abs(b_err) <= 1.25 or pos_err >= 0.045:
+                        if abs(b_err) <= 0.95 or pos_err >= 0.10:
                             terminal[h_idx] = cur_yaw + b_err
                             if pos_err < 0.15:
-                                align_xy = max(0.0, min(1.0, (0.25 - abs(b_err)) / 0.18))
-                                terminal[0] = float(self._x[0]) + 0.65 * align_xy * dx_g
-                                terminal[1] = float(self._x[1]) + 0.65 * align_xy * dy_g
+                                align_xy = max(0.0, min(1.0, (0.35 - abs(b_err)) / 0.25))
+                                terminal[0] = float(self._x[0]) + 0.70 * align_xy * dx_g
+                                terminal[1] = float(self._x[1]) + 0.70 * align_xy * dy_g
                             elif pos_err < 0.35:
                                 align_xy = max(0.0, min(1.0, (0.55 - abs(b_err)) / 0.35))
                                 terminal[0] = float(self._x[0]) + align_xy * dx_g
@@ -2255,6 +2347,8 @@ def main():
             pos_err = math.hypot(float(terminal[0] - self._x[0]), float(terminal[1] - self._x[1])) if NX >= 2 else 0.0
             if not self._plan_ok:
                 status_line = "BLOCKED GOAL - SAFE STOP"
+            elif self._health_state in (HEALTH_ODOM_TIMEOUT, HEALTH_ESTOP, HEALTH_SHIFTED_FALLBACK):
+                status_line = f"{self._health_state} ({self._health_reason})" if self._health_reason else self._health_state
             elif self._goal_latched:
                 status_line = f"GOAL REACHED (err {pos_err:.3f}m)"
             else:
@@ -2362,6 +2456,53 @@ def main():
                 thrust_msg.xyz = [0.0, 0.0, float(thrust)]
             self._thrust_pub.publish(thrust_msg)
 
+        def _publish_health(self, state, solve_ms=0.0, odom_age_s=None, reason=""):
+            self._health_state = state
+            self._health_reason = str(reason or "")
+            p95_ms = float(np.percentile(self._solve_ms_window, 95)) if self._solve_ms_window else None
+            wcet_ms = self._wcet_ms if self._solve_ms_window else None
+            odom_age_ms = None if (odom_age_s is None or not math.isfinite(float(odom_age_s))) else float(odom_age_s) * 1.0e3
+            backend = str(self.get_parameter("solver_backend").value or "ipopt")
+            payload = format_health_payload(
+                state=state,
+                solve_ms=float(solve_ms),
+                solve_ms_p95=p95_ms,
+                wcet_ms=wcet_ms,
+                budget_ms=float(self._period) * 1.0e3,
+                fallback_count=int(self._fallback.total_fallbacks),
+                consecutive_fallbacks=int(self._fallback.consecutive_fallbacks),
+                odom_age_ms=odom_age_ms,
+                goal_latched=bool(self._goal_latched),
+                backend=backend,
+                tick=int(self._ticks),
+                reason=self._health_reason,
+            )
+            if self._health_pub is not None and _String is not None:
+                msg = _String()
+                msg.data = payload
+                self._health_pub.publish(msg)
+            if self._diag_pub is not None and _DiagArray is not None and _DiagStatus is not None and _KeyValue is not None:
+                arr = _DiagArray()
+                arr.header.stamp = self.get_clock().now().to_msg()
+                st = _DiagStatus()
+                st.name = "autotunempc/mpc_controller"
+                st.hardware_id = str(PLANT_ID)
+                st.message = f"{state}: {self._health_reason}" if self._health_reason else str(state)
+                if state == HEALTH_OK:
+                    st.level = _DiagStatus.OK
+                elif state in (HEALTH_SHIFTED_FALLBACK, HEALTH_BLOCKED):
+                    st.level = _DiagStatus.WARN
+                else:
+                    st.level = _DiagStatus.ERROR
+                st.values = [
+                    _KeyValue(key="state", value=str(state)),
+                    _KeyValue(key="solve_ms", value=f"{float(solve_ms):.3f}"),
+                    _KeyValue(key="wcet_ms", value=f"{float(self._wcet_ms):.3f}"),
+                    _KeyValue(key="fallback_count", value=str(int(self._fallback.total_fallbacks))),
+                ]
+                arr.status.append(st)
+                self._diag_pub.publish(arr)
+
         def _safe_stop(self):
             if HOVER_SAFE:
                 return np.array(HOVER_COMMAND, dtype=float).reshape(NU)
@@ -2369,9 +2510,14 @@ def main():
 
         def _on_timer(self):
             now = self._clock_s()
+            stop_command = self._safe_stop()
+            du_lo = np.asarray(du_min, dtype=float).reshape(NU)
+            du_hi = np.asarray(du_max, dtype=float).reshape(NU)
             if not self._plan_ok:
-                command = self._safe_stop()
+                command = stop_command
                 self._controller.reset_delay()
+                self._fallback.clear_horizon()
+                self._fallback_count = 0
                 self._publish(command)
                 self._u_prev = finite_command(command, command)
                 measured = np.array(self._x, copy=True)
@@ -2382,18 +2528,33 @@ def main():
                 self._last_bias[:] = 0.0
                 self._last_prediction = None
                 self._publish_horizon(None)
+                age_s = None if self._watchdog.last_valid_s is None else max(0.0, now - self._watchdog.last_valid_s)
+                self._publish_health(HEALTH_BLOCKED, solve_ms=0.0, odom_age_s=age_s, reason="plan_blocked")
                 self._publish_visuals()
                 self.get_logger().warning("blocked goal; publishing the safe stop on /cmd_vel", throttle_duration_sec=1.0)
                 return
-            guarded = command_after_watchdog(now, self._odom_seen, self._limit, self._u_prev)
-            if self._odom_seen is None or (now - self._odom_seen) > self._limit:
+            odom_ok, guarded, odom_age_s = self._watchdog.evaluate(
+                now,
+                self._u_prev,
+                stop_command,
+                self._u_min_live,
+                self._u_max_live,
+                du_lo,
+                du_hi,
+            )
+            if (not odom_ok) or self._odom_seen is None:
                 self._controller.reset_delay()
+                self._fallback.clear_horizon()
                 self._offset.reset()
                 self._bias[:] = 0.0
                 self._x_prev = None
                 self._u_applied = None
-                self._publish(guarded)
-                self._warn_stale(now, "stale /odom; publishing the safe stop on /cmd_vel")
+                self._u_prev = finite_command(guarded, stop_command)
+                self._publish(self._u_prev)
+                reason = "sensor_degraded" if self._watchdog.degraded else "odom_stale"
+                self._publish_health(HEALTH_ODOM_TIMEOUT, solve_ms=0.0, odom_age_s=odom_age_s, reason=reason)
+                self._publish_visuals()
+                self._warn_stale(now, "stale or degraded /odom; ramping to safe stop on /cmd_vel")
                 return
             measured = np.array(self._x, copy=True)
             if self._offset.active:
@@ -2423,7 +2584,6 @@ def main():
                     int(HEADING_INDEX),
                 )
             from autotunempc_sample.field_guards import goal_latch
-            stop_command = np.array(HOVER_COMMAND, dtype=float) if HOVER_SAFE else np.zeros(NU)
             latched, held = goal_latch(
                 measured,
                 self._terminal_reference(),
@@ -2438,7 +2598,7 @@ def main():
             if latched:
                 self._goal_latched = True
                 command = np.asarray(held, dtype=float).reshape(NU)
-                command = np.clip(command, self._u_prev + np.asarray(du_min, dtype=float).reshape(NU), self._u_prev + np.asarray(du_max, dtype=float).reshape(NU))
+                command = np.clip(command, self._u_prev + du_lo, self._u_prev + du_hi)
                 self._u_prev = finite_command(command, command)
                 if self._offset.active:
                     self._offset.push(measured, self._u_prev, self._u_prev)
@@ -2447,6 +2607,7 @@ def main():
                 self._publish(self._u_prev)
                 self._last_prediction = None
                 self._publish_horizon(None)
+                self._publish_health(HEALTH_OK, solve_ms=0.0, odom_age_s=odom_age_s, reason="goal_latched")
                 self._publish_visuals()
                 self._ticks += 1
                 return
@@ -2457,31 +2618,69 @@ def main():
                 command, info = self._rt_step(reference, backend, solve_state)
             else:
                 command, info = safe_command(self._controller, solve_state, reference, solve_prev, solve_bias)
-            # IPOPT blocks this callback. A solve longer than the remaining
-            # odom budget must still publish the safe stop, not the stale command.
-            now = self._clock_s()
-            if self._odom_seen is None or (now - self._odom_seen) > self._limit:
-                guarded = command_after_watchdog(now, self._odom_seen, self._limit, self._u_prev)
+            # A solve longer than the remaining odom budget must still ramp to safe stop.
+            now_after = self._clock_s()
+            odom_ok_after, guarded_after, odom_age_after = self._watchdog.evaluate(
+                now_after,
+                self._u_prev,
+                stop_command,
+                self._u_min_live,
+                self._u_max_live,
+                du_lo,
+                du_hi,
+            )
+            if not odom_ok_after:
                 self._controller.reset_delay()
+                self._fallback.clear_horizon()
                 self._bias[:] = 0.0
                 self._x_prev = None
                 self._u_applied = None
-                self._publish(guarded)
                 self._offset.reset()
-                self._warn_stale(now, "stale /odom after the solve; publishing the safe stop on /cmd_vel")
+                self._u_prev = finite_command(guarded_after, stop_command)
+                self._publish(self._u_prev)
+                self._publish_health(
+                    HEALTH_ODOM_TIMEOUT,
+                    solve_ms=float(info.get("solve_time_s") or 0.0) * 1.0e3,
+                    odom_age_s=odom_age_after,
+                    reason="odom_stale_post_solve",
+                )
+                self._publish_visuals()
+                self._warn_stale(now_after, "stale /odom after the solve; ramping to safe stop on /cmd_vel")
                 return
-            command, self._fallback_count, stopped = fallback_command(
-                command,
-                not info.get("success"),
-                self._fallback_count,
-                self._max_fallback,
-            )
-            command = recovery_command(command, stopped)
             self._last_solve_s = float(info.get("solve_time_s") or 0.0)
             solve_ms = self._last_solve_s * 1.0e3
-            if solve_ms > 0.0:
+            if solve_ms > 0.0 and math.isfinite(solve_ms):
                 self._solve_ms_ema = solve_ms if self._solve_ms_ema is None else (0.75 * self._solve_ms_ema + 0.25 * solve_ms)
-            self._u_prev = finite_command(command, np.array(HOVER_COMMAND, dtype=float).reshape(NU))
+                self._solve_ms_window.append(solve_ms)
+                if len(self._solve_ms_window) > 64:
+                    self._solve_ms_window = self._solve_ms_window[-64:]
+                if solve_ms > self._wcet_ms:
+                    self._wcet_ms = solve_ms
+            overrun_limit_s = self._solve_overrun_s if self._solve_overrun_s > 0.0 else max(1.5 * self._period, float(dt))
+            overrun = self._last_solve_s > overrun_limit_s
+            valid_solve = bool(info.get("success")) and np.all(np.isfinite(command)) and not overrun
+            if valid_solve:
+                u_horizon = info.get("control_horizon")
+                self._fallback.update_valid(command if u_horizon is None else u_horizon)
+                self._fallback_count = 0
+                health_state = HEALTH_OK
+                health_reason = ""
+                stopped = False
+            else:
+                reason = "solver_overrun" if overrun else str(info.get("fallback") or info.get("status") or "infeasible")
+                command, health_state, stopped = self._fallback.step_fallback(
+                    self._u_prev,
+                    stop_command,
+                    self._u_min_live,
+                    self._u_max_live,
+                    du_lo,
+                    du_hi,
+                    self._max_fallback,
+                    reason=reason,
+                )
+                self._fallback_count = self._fallback.consecutive_fallbacks
+                health_reason = reason
+            self._u_prev = finite_command(command, stop_command)
             if self._offset.active:
                 if self._offset.delay.commands:
                     applied = np.array(self._offset.delay.commands[0], dtype=float, copy=True)
@@ -2492,8 +2691,9 @@ def main():
             self._u_applied = np.array(self._u_prev, copy=True)
             self._ticks += 1
             self._publish(self._u_prev)
-            self._last_prediction = info.get("prediction")
+            self._last_prediction = info.get("prediction") if valid_solve else None
             self._publish_horizon(self._last_prediction)
+            self._publish_health(health_state, solve_ms=solve_ms, odom_age_s=odom_age_after, reason=health_reason)
             self._publish_visuals()
             if stopped:
                 self._controller.reset_delay()
@@ -2501,13 +2701,13 @@ def main():
                 self._x_prev = None
                 self._u_applied = None
                 self.get_logger().error(
-                    "IPOPT stayed infeasible for more than %s steps; publishing zero /cmd_vel"
-                    % self._max_fallback
+                    "Solver fallback exceeded %s steps (%s); ramping to safe stop on /cmd_vel"
+                    % (self._max_fallback, health_reason)
                 )
-            elif not info.get("success"):
+            elif not valid_solve:
                 self.get_logger().warning(
-                    "IPOPT fallback %s/%s: holding the last finite command"
-                    % (self._fallback_count, self._max_fallback)
+                    "Shifted-horizon fallback %s/%s (%s): stepping valid tail toward safe stop"
+                    % (self._fallback_count, self._max_fallback, health_reason)
                 )
 
         def destroy_node(self):

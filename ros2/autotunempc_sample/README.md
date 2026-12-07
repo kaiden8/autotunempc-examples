@@ -33,11 +33,13 @@ ros2 launch autotunempc_sample mpc_controller.launch.py solver_backend:=sqp_rti 
 
 `solver_backend:=ipopt codegen:=true` keeps the IPOPT node and loads the compiled oracle. `control_rate_hz:=50` is the fast end of the same timer. The default launch is still IPOPT.
 
-Offline smoke test, with no ROS graph:
+Offline smoke and SIL/WCET verification suite, with no ROS graph:
 
 ```bash
-python3 -m pytest test/test_smoke.py
+python3 -m pytest test/test_smoke.py test/test_sil_wcet.py
 ```
+
+See `METHODS_AND_TUNING.md` for the complete discrete dynamics equations, tuned `Q`/`R`/`Rd`/`Qf` matrices, constraints, safety state machine (`/mpc/health`), and measured solve-time statistics.
 
 `enable_stamped_cmd_vel` defaults to false. The node advertises one `/cmd_vel` publisher: `geometry_msgs/msg/Twist` when false, `geometry_msgs/msg/TwistStamped` when true. Stamped messages use the node clock and `cmd_vel_frame_id` (default `base_link`).
 

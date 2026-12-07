@@ -89,6 +89,7 @@ class RealTimeResult:
     backend: str
     codegen: bool
     max_slack: float = 0.0
+    control_horizon: np.ndarray | None = None
 
 
 class RealTimeSolver:
@@ -561,7 +562,8 @@ class RealTimeSolver:
         command = np.clip(command, previous + bounds.slew_min, previous + bounds.slew_max)
         command = np.clip(command, bounds.input_min, bounds.input_max)
         prediction = decision[: self._state_count].reshape((self.nx, self.horizon + 1), order="F").T
-        return RealTimeResult(success, status, command, prediction, elapsed, used, self.codegen, self._stacked_slack(decision))
+        control_horizon = decision[self._state_count : self._state_count + self._input_count].reshape((self.nu, self.horizon), order="F").T.copy()
+        return RealTimeResult(success, status, command, prediction, elapsed, used, self.codegen, self._stacked_slack(decision), control_horizon)
 
     def _stage_guess(self, state0: np.ndarray, previous: np.ndarray) -> np.ndarray:
         if self._stage_last is not None and self._stage_last.shape[0] == self._stage_lower.shape[0]:
@@ -613,8 +615,9 @@ class RealTimeSolver:
         command = np.clip(command, previous + bounds.slew_min, previous + bounds.slew_max)
         command = np.clip(command, bounds.input_min, bounds.input_max)
         prediction = self._stage_states(decision)
+        control_horizon = self._stage_controls(decision)
         return RealTimeResult(
-            success, status or "ok", command, prediction, elapsed, used, self.codegen, self._stage_slack(decision)
+            success, status or "ok", command, prediction, elapsed, used, self.codegen, self._stage_slack(decision), control_horizon
         )
 
     def _call_stage(self, solver, guess, parameter, lower, upper):
@@ -650,6 +653,15 @@ class RealTimeSolver:
             if stage < self.horizon:
                 cursor += self.nu
             cursor += self.n_half
+        return rows
+
+    def _stage_controls(self, decision: np.ndarray) -> np.ndarray:
+        rows = np.zeros((self.horizon, self.nu))
+        cursor = 0
+        for stage in range(self.horizon):
+            cursor += self.nx
+            rows[stage] = decision[cursor : cursor + self.nu]
+            cursor += self.nu + self.n_half
         return rows
 
     def _stacked_slack(self, decision: np.ndarray) -> float:

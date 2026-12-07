@@ -1,12 +1,15 @@
 mpc_controller:
   ros__parameters:
-    engine_commit: "c91eff88157082e42988cb939f5f8e4bf105274b"
+    engine_commit: "0e9182b4582a405a4c1c459441f69aeab1082522"
     plant: "UnicycleKinematicModel"
     dt: 0.1
     horizon: 12
     odom_timeout_s: 0.15
+    odom_recovery_samples: 3
     odom_qos: "sensor_data"
     max_fallback_steps: 2
+    solve_overrun_s: 0.0
+    health_topic: "/mpc/health"
     enable_stamped_cmd_vel: false
     cmd_vel_frame_id: "base_link"
     actuator_delay_steps: 0
