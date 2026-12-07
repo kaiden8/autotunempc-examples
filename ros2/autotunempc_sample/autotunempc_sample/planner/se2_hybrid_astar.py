@@ -599,10 +599,11 @@ def _smooth_curve(curve: np.ndarray, scene: Scene) -> np.ndarray:
         return curve
 
 
-def _track_curve(model, dynamics: _Dynamics, start, goal, curve: np.ndarray, scene: Scene, max_steps: int, speed_scale: float):
+def _track_curve(model, dynamics: _Dynamics, start, goal, curve: np.ndarray, scene: Scene, max_steps: int, speed_scale: float, *, already_smoothed: bool = False):
     if curve is None or len(curve) < 2 or not scene.path_clear(curve[:, :2]):
         return None
-    curve = _smooth_curve(curve, scene)
+    if not already_smoothed:
+        curve = _smooth_curve(curve, scene)
     limits = dynamics.limits
     name = _plant(model)
     dt = float(model.dt)
@@ -631,6 +632,8 @@ def _track_curve(model, dynamics: _Dynamics, start, goal, curve: np.ndarray, sce
     states = [state.copy()]
     commands = []
     cursor = 0
+    max_offset = float(np.max(np.linalg.norm(scene.offsets, axis=1))) if scene.offsets.size else 0.0
+    chord_cushion = max_offset + 2.0 * float(getattr(scene, "esdf_res", 0.05)) + 0.05
     for _ in range(int(max_steps)):
         position = state[:2]
         rest = curve[cursor:, :2]
@@ -659,12 +662,15 @@ def _track_curve(model, dynamics: _Dynamics, start, goal, curve: np.ndarray, sce
                 local_clr = math.inf
             look = cursor
             # A long look-ahead cuts the corner of a weave and drives into the keep-out.
+            pos_center_clr = float(scene._esdf_lookup(position.reshape(1, 2))[0]) if scene.centers.size else math.inf
             if scene.centers.size:
                 for extra in range(1, ahead + 1):
                     trial = min(len(curve) - 1, cursor + extra)
-                    chord = np.vstack((position, curve[trial, :2]))
-                    if not scene.path_clear(chord, 0.08):
-                        break
+                    target_pt = curve[trial, :2]
+                    chord_len = float(np.linalg.norm(target_pt - position))
+                    if pos_center_clr <= chord_len + chord_cushion:
+                        if not scene.path_clear(np.vstack((position, target_pt)), 0.08):
+                            break
                     look = trial
             else:
                 look = min(len(curve) - 1, cursor + ahead)
@@ -674,7 +680,9 @@ def _track_curve(model, dynamics: _Dynamics, start, goal, curve: np.ndarray, sce
                 seg0_sq = float(np.dot(seg0, seg0))
                 frac = float(np.clip(np.dot(position - curve[cursor, :2], seg0) / seg0_sq, 0.0, 1.0)) if seg0_sq > 1.0e-8 else 0.0
                 cand = (1.0 - frac) * curve[look, :2] + frac * curve[look + 1, :2]
-                if not scene.centers.size or scene.path_clear(np.vstack((position, cand)), 0.08):
+                cand_len = float(np.linalg.norm(cand - position))
+                cand_clear = (not scene.centers.size) or (pos_center_clr > cand_len + chord_cushion) or scene.path_clear(np.vstack((position, cand)), 0.08)
+                if cand_clear:
                     target = cand
                     path_yaw = _wrap(float(curve[look, 2]) + frac * _wrap(float(curve[look + 1, 2]) - float(curve[look, 2])))
                 else:
@@ -885,7 +893,7 @@ def _weaves(curve: np.ndarray, scene: Scene) -> bool:
     return any(left_s * right_s < 0.0 for left_s, right_s in zip(signs, signs[1:]))
 
 
-def _try_curves(model, dynamics, start, goal, scene, curves, max_steps: int):
+def _try_curves(model, dynamics, start, goal, scene, curves, max_steps: int, deadline: float | None = None):
     usable = [curve for curve in curves if scene.min_clearance(curve[:, :2]) > 0.10]
     if not usable:
         usable = list(curves)
@@ -908,13 +916,24 @@ def _try_curves(model, dynamics, start, goal, scene, curves, max_steps: int):
     behind = distance > 0.4 and float(np.dot(delta, forward)) < -0.5 * distance
     allow_reverse = _allow_reverse(model, dynamics.limits)
     for curve in ordered:
+        if deadline is not None and time.perf_counter() >= deadline:
+            break
         smoothed = _curvature_smooth(curve, scene) if scene.centers.size else curve
         candidates = [smoothed]
         if smoothed is not curve:
             candidates.append(curve)
         for candidate in candidates:
+            if deadline is not None and time.perf_counter() >= deadline:
+                break
+            if candidate is None or len(candidate) < 2 or not scene.path_clear(candidate[:, :2]):
+                continue
+            prepared = _smooth_curve(candidate, scene)
             for scale in (1.0, 0.7, 0.5):
-                tracked = _track_curve(model, dynamics, start, goal, candidate, scene, max_steps, scale)
+                if deadline is not None and time.perf_counter() >= deadline:
+                    break
+                tracked = _track_curve(
+                    model, dynamics, start, goal, prepared, scene, max_steps, scale, already_smoothed=True
+                )
                 if tracked is None:
                     continue
                 states, commands = tracked
@@ -1308,7 +1327,8 @@ def plan_se2(
     tracked = None
     if _plant(model) != "MarineUSVModel" and not scene.moving:
         curves = _via_curves(start[:3], goal[:3], scene, radius, _allow_reverse(model, limits))
-        tracked = _try_curves(model, dynamics, start, goal, scene, curves, max_steps)
+        curve_deadline = started + 0.55 * float(deadline_s)
+        tracked = _try_curves(model, dynamics, start, goal, scene, curves, max_steps, deadline=curve_deadline)
     if tracked is None and time.perf_counter() < deadline:
         found, reason = _hybrid(model, dynamics, start, goal, scene, max_steps, deadline, fidelity_preset(fidelity))
         if found is None:
@@ -1333,18 +1353,18 @@ def plan_se2(
         else:
             replay = _replay_commands(model, dynamics, start, payload)
             tracked = (replay, np.vstack(payload)) if len(payload) else None
-        if tracked is None:
-            return PlanResult(
-                False,
-                "no collision-free path within search budget",
-                empty_x,
-                empty_u,
-                np.zeros(1),
-                (time.perf_counter() - started) * 1000.0,
-                "se2_hybrid_astar",
-                -1.0,
-                footprint.inflation_m,
-            )
+    if tracked is None:
+        return PlanResult(
+            False,
+            "no collision-free path within search budget",
+            empty_x,
+            empty_u,
+            np.zeros(1),
+            (time.perf_counter() - started) * 1000.0,
+            "se2_hybrid_astar",
+            -1.0,
+            footprint.inflation_m,
+        )
     states, commands = tracked
     # The tracker integrates the fast model. Replay through CasADi so the
     # published arrays are exactly one discrete step apart.

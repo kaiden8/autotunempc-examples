@@ -1,6 +1,6 @@
 mpc_controller:
   ros__parameters:
-    engine_commit: "2c2dd85f8cc8903ca88d33b2223e82e6f22469b1"
+    engine_commit: "c91eff88157082e42988cb939f5f8e4bf105274b"
     plant: "UnicycleKinematicModel"
     dt: 0.1
     horizon: 12
