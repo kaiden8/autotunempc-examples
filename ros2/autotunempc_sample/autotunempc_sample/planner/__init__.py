@@ -24,6 +24,7 @@ _SE2 = {
     "ackermann",
     "unicycle",
     "unicycle_kinematics",
+    "unicycle_accel",
     "turtlebot4",
     "clearpath_jackal",
     "f1tenth_ackermann",

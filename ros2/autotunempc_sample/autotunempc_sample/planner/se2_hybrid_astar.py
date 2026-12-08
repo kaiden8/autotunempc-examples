@@ -141,6 +141,17 @@ def _numpy_step(model: DynamicsModel, state: np.ndarray, control: np.ndarray) ->
         return out
 
     def rhs(point: np.ndarray) -> np.ndarray:
+        if name == "UnicycleAccelModel":
+            heading = float(point[2])
+            speed = float(point[3])
+            yaw_rate = float(point[4])
+            return np.array([
+                speed * math.cos(heading),
+                speed * math.sin(heading),
+                yaw_rate,
+                float(control[0]),
+                float(control[1]),
+            ])
         if name == "MarineUSVModel":
             heading = float(point[2])
             surge = float(point[3])
@@ -209,6 +220,7 @@ class _Dynamics:
         self.disturbance = np.zeros(model.n_disturbance, dtype=float)
         self._use_numpy = _plant(model) in {
             "UnicycleKinematicModel",
+            "UnicycleAccelModel",
             "IcrSkidSteerModel",
             "AckermannModel",
             "MarineUSVModel",
@@ -254,6 +266,18 @@ def _primitives(model: DynamicsModel, limits) -> list[np.ndarray]:
         if float(lo[0]) < -1.0e-6:
             back = max(float(lo[0]), -0.6)
             values.extend(((back, 0.0), (back, 0.6 * steer), (back, -0.6 * steer)))
+    elif name == "UnicycleAccelModel":
+        a_v = min(0.8 * float(hi[0]), 0.9)
+        a_w = min(0.6 * min(abs(float(lo[1])), abs(float(hi[1]))), 2.0)
+        values = [
+            (a_v, 0.0),
+            (0.0, 0.0),
+            (a_v, a_w),
+            (a_v, -a_w),
+            (0.0, a_w),
+            (0.0, -a_w),
+            (-0.5 * a_v, 0.0),
+        ]
     elif name == "MarineUSVModel":
         thrust = min(8.0, float(hi[0]))
         torque = min(abs(float(hi[1])), abs(float(lo[1])), 2.5)
@@ -613,6 +637,16 @@ def _track_curve(model, dynamics: _Dynamics, start, goal, curve: np.ndarray, sce
         yaw_cap = 1.1
         accel = 0.45
         cruise_cap = 0.9
+    elif name == "UnicycleAccelModel":
+        v_max_s = float(model.bounds.state_max[3]) if model.bounds.state_max.size >= 4 else 0.46
+        w_max_s = max(
+            abs(float(model.bounds.state_min[4])) if model.bounds.state_min.size >= 5 else 1.9,
+            abs(float(model.bounds.state_max[4])) if model.bounds.state_max.size >= 5 else 1.9,
+            0.4,
+        )
+        yaw_cap = w_max_s
+        accel = max(0.2, float(limits["u_max"][0]))
+        cruise_cap = max(0.1, v_max_s)
     elif name == "AckermannModel":
         yaw_cap = max(0.45, float(limits["u_max"][0]) / max(_turning_radius(model, limits), 0.3))
         accel = float(limits["du_max"][0]) / max(dt, 1.0e-3)
@@ -700,7 +734,7 @@ def _track_curve(model, dynamics: _Dynamics, start, goal, curve: np.ndarray, sce
             desired_yaw = math.atan2(float(goal[1] - position[1]), float(goal[0] - position[0]))
         elif name == "MarineUSVModel":
             desired_yaw = bearing
-        elif name in {"UnicycleKinematicModel", "IcrSkidSteerModel"} and cursor >= len(curve) - 2 and goal_dist > 0.08:
+        elif name in {"UnicycleKinematicModel", "UnicycleAccelModel", "IcrSkidSteerModel"} and cursor >= len(curve) - 2 and goal_dist > 0.08:
             goal_bearing = math.atan2(float(goal[1] - position[1]), float(goal[0] - position[0]))
             blend = float(np.clip((goal_dist - 0.06) / 0.22, 0.0, 1.0))
             if abs(_wrap(goal_bearing - float(state[2]))) > 1.35 and goal_dist < 0.14:
@@ -750,6 +784,14 @@ def _track_curve(model, dynamics: _Dynamics, start, goal, curve: np.ndarray, sce
             thrust = float(np.clip(16.0 * (command_speed - surge), limits["u_min"][0], limits["u_max"][0]))
             torque = float(np.clip(3.2 * error - 7.0 * yaw_rate, limits["u_min"][1], limits["u_max"][1]))
             raw = np.array([thrust, torque])
+        elif name == "UnicycleAccelModel":
+            v_lo_s = float(model.bounds.state_min[3]) if model.bounds.state_min.size >= 4 else 0.0
+            v_hi_s = float(model.bounds.state_max[3]) if model.bounds.state_max.size >= 4 else 0.46
+            v_des = float(np.clip(command_speed, v_lo_s, v_hi_s))
+            w_des = float(np.clip(2.0 * error + feedforward, -yaw_cap, yaw_cap))
+            a_v = float(np.clip((v_des - float(state[3])) / max(dt, 1.0e-3), limits["u_min"][0], limits["u_max"][0]))
+            a_w = float(np.clip((w_des - float(state[4])) / max(dt, 1.0e-3), limits["u_min"][1], limits["u_max"][1]))
+            raw = np.array([a_v, a_w])
         elif name == "AckermannModel":
             yaw_rate = float(np.clip(1.6 * error + 0.8 * feedforward, -yaw_cap, yaw_cap))
             k_us = float(getattr(model, "understeer_gradient", 0.0) or 0.0)
@@ -768,7 +810,13 @@ def _track_curve(model, dynamics: _Dynamics, start, goal, curve: np.ndarray, sce
             if name == "MarineUSVModel":
                 return None
             # Stop and square up on the curve instead of entering the keep-out.
-            if name == "AckermannModel":
+            if name == "UnicycleAccelModel":
+                w_des = float(np.clip(2.4 * error, -yaw_cap, yaw_cap))
+                raw = np.array([
+                    float(np.clip(-float(state[3]) / max(dt, 1.0e-3), limits["u_min"][0], limits["u_max"][0])),
+                    float(np.clip((w_des - float(state[4])) / max(dt, 1.0e-3), limits["u_min"][1], limits["u_max"][1])),
+                ])
+            elif name == "AckermannModel":
                 steer = math.atan2(float(np.clip(2.2 * error, -yaw_cap, yaw_cap)) * float(model.wheelbase), 0.25)
                 raw = np.array([0.0, steer])
             else:
@@ -781,7 +829,7 @@ def _track_curve(model, dynamics: _Dynamics, start, goal, curve: np.ndarray, sce
         previous = applied
         state = nxt
         if cursor >= len(curve) - 2 and _pose_close(state, goal, position_tol, heading_tol):
-            if name not in {"UnicycleKinematicModel", "IcrSkidSteerModel", "AckermannModel"}:
+            if name not in {"UnicycleKinematicModel", "UnicycleAccelModel", "IcrSkidSteerModel", "AckermannModel"}:
                 break
             curr_dist = math.hypot(float(goal[0] - state[0]), float(goal[1] - state[1]))
             curr_yaw = abs(_wrap(float(goal[2] - state[2])))
@@ -1101,6 +1149,14 @@ def _align_commands(model, dynamics, state, goal, scene: Scene, position_tol: fl
             raw = np.array([
                 float(np.clip(-12.0 * current[3], limits["u_min"][0], limits["u_max"][0])),
                 float(np.clip(3.0 * error - 6.0 * current[5], limits["u_min"][1], limits["u_max"][1])),
+            ])
+        elif name == "UnicycleAccelModel":
+            dt_val = max(float(model.dt), 1.0e-3)
+            w_des = float(np.clip(2.0 * error, -1.9, 1.9))
+            v_des = 0.0 if abs(error) > 0.4 else 0.15
+            raw = np.array([
+                float(np.clip((v_des - float(current[3])) / dt_val, limits["u_min"][0], limits["u_max"][0])),
+                float(np.clip((w_des - float(current[4])) / dt_val, limits["u_min"][1], limits["u_max"][1])),
             ])
         elif name == "AckermannModel":
             steer = float(np.clip(2.2 * error, limits["u_min"][1], limits["u_max"][1]))

@@ -23,8 +23,8 @@ ND = 2
 horizon = 12
 dt = 0.1
 nonlinear = True
-timeout_s = 2.0
-max_iter = 200
+timeout_s = 1.0
+max_iter = 60
 Q = [[14.0, 0.0, 0.0], [0.0, 14.0, 0.0], [0.0, 0.0, 6.0]]
 R = [[0.05, 0.0], [0.0, 0.03]]
 Rd = [[0.02, 0.0], [0.0, 0.015]]
@@ -42,7 +42,7 @@ u_max = [1.2, 1.2]
 du_min = [-0.7, -0.8]
 du_max = [0.7, 0.8]
 x0 = [0.0, 0.0, 0.0]
-x_ref = [1.4, 0.9, 0.8]
+x_ref = [2.0, 0.0, 0.0]
 u_prev = [0.0, 0.0]
 d_hat = [0.0, 0.0]
 slack_l1 = 1000.0
@@ -248,6 +248,8 @@ def _horizon_preview(step_index, pose, arc_hint):
         return None
     if PLANT_ID == "unicycle_kinematics" or PLANT_ID == "icr_skid_steer":
         kind = "planar"
+    elif PLANT_ID == "unicycle_accel":
+        kind = "planar_accel"
     elif PLANT_ID == "ackermann":
         kind = "ackermann"
     elif PLANT_ID == "marine_usv":
@@ -321,7 +323,12 @@ def _horizon_preview(step_index, pose, arc_hint):
         if float(np.linalg.norm(hinted - position)) <= best_dist + 0.25:
             s0 = hint_s
     u_high = np.asarray(u_max, dtype=float).reshape(-1)
-    cap = float(u_high[0]) if (kind == "planar" or kind == "ackermann") and float(u_high[0]) < 20.0 else None
+    x_low = np.asarray(x_min, dtype=float).reshape(-1) if "x_min" in globals() else np.zeros(0)
+    x_high = np.asarray(x_max, dtype=float).reshape(-1) if "x_max" in globals() else np.zeros(0)
+    if kind == "planar_accel":
+        cap = float(x_high[3]) if x_high.size >= 4 and float(x_high[3]) < 20.0 else None
+    else:
+        cap = float(u_high[0]) if (kind == "planar" or kind == "ackermann") and float(u_high[0]) < 20.0 else None
 
     def _wrap_angle(angle):
         return (angle + math.pi) % (2.0 * math.pi) - math.pi
@@ -476,11 +483,32 @@ def _horizon_preview(step_index, pose, arc_hint):
                 states[knot, 5] = velocities[knot, 2]
     low = np.asarray(u_min, dtype=float).reshape(-1)
     high = np.asarray(u_max, dtype=float).reshape(-1)
+    if kind == "planar_accel" and NX >= 5:
+        v_lo = float(x_low[3]) if x_low.size >= 4 else 0.0
+        v_hi = float(x_high[3]) if x_high.size >= 4 else 10.0
+        w_lo = float(x_low[4]) if x_low.size >= 5 else -2.5
+        w_hi = float(x_high[4]) if x_high.size >= 5 else 2.5
+        for knot in range(horizon + 1):
+            if moving[knot]:
+                speed = float(np.hypot(velocities[knot, 0], velocities[knot, 1]))
+                states[knot, 3] = float(min(v_hi, max(v_lo, speed)))
+                w_val = float(yaw_rate[knot] if knot < horizon else (yaw_rate[horizon - 1] if horizon > 0 else 0.0))
+                states[knot, 4] = float(min(w_hi, max(w_lo, w_val)))
+            else:
+                states[knot, 3] = 0.0
+                states[knot, 4] = 0.0
     inputs = np.zeros((horizon, NU))
     hover = float(QUAD_GRAVITY) if float(QUAD_GRAVITY) > 0.0 else 9.81
     for knot in range(horizon):
         command = np.zeros(NU)
-        if not moving[knot]:
+        if kind == "planar_accel" and NX >= 5 and NU >= 2:
+            if not moving[knot] and not moving[min(knot + 1, horizon)]:
+                command[0] = 0.0
+                command[1] = 0.0
+            else:
+                command[0] = (float(states[knot + 1, 3]) - float(states[knot, 3])) / float(dt)
+                command[1] = (float(states[knot + 1, 4]) - float(states[knot, 4])) / float(dt)
+        elif not moving[knot]:
             if kind == "quad" and NU > 2:
                 command[2] = hover
             if kind == "ackermann" and NX >= 5:
