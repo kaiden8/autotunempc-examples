@@ -109,7 +109,8 @@ def _numpy_step(model: DynamicsModel, state: np.ndarray, control: np.ndarray) ->
         yaw_rate = u1
         lateral = 0.0
         if name == "AckermannModel":
-            yaw_rate = speed / wheelbase * math.tan(u1)
+            k_us = float(getattr(model, "understeer_gradient", 0.0) or 0.0)
+            yaw_rate = speed * math.tan(u1) / (wheelbase * (1.0 + k_us * speed * speed))
         elif name == "IcrSkidSteerModel":
             lateral = slip * u1
         x = float(state[0])
@@ -211,7 +212,7 @@ class _Dynamics:
             "IcrSkidSteerModel",
             "AckermannModel",
             "MarineUSVModel",
-        }
+        } and not (_plant(model) == "AckermannModel" and int(model.n_state) != 3)
 
     def step(self, state, command, previous):
         applied = _clamp_slew(command, previous, self.limits)
@@ -751,7 +752,9 @@ def _track_curve(model, dynamics: _Dynamics, start, goal, curve: np.ndarray, sce
             raw = np.array([thrust, torque])
         elif name == "AckermannModel":
             yaw_rate = float(np.clip(1.6 * error + 0.8 * feedforward, -yaw_cap, yaw_cap))
-            steer = math.atan2(yaw_rate * float(model.wheelbase), max(command_speed, 0.25))
+            k_us = float(getattr(model, "understeer_gradient", 0.0) or 0.0)
+            v_eff = max(command_speed, 0.25)
+            steer = math.atan2(yaw_rate * float(model.wheelbase) * (1.0 + k_us * v_eff * v_eff), v_eff)
             raw = np.array([max(float(limits["u_min"][0]), command_speed), steer])
         else:
             yaw_rate = float(np.clip(2.0 * error + feedforward, -yaw_cap, yaw_cap))

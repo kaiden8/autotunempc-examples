@@ -239,10 +239,12 @@ class RealTimeSolver:
                 pass
         items = []
         for attr in (
-            "dt", "wheelbase", "slip", "gravity", "drag", "attitude_tau_s",
+            "dt", "wheelbase", "understeer_gradient", "tau_v", "tau_delta",
+            "slip", "gravity", "drag", "attitude_tau_s",
             "mass", "added_surge", "added_sway", "inertia", "added_yaw",
             "drag_surge", "drag_sway", "drag_yaw", "speed_floor_smoothing",
             "cable_length", "cart_mass", "load_mass", "damping",
+            "viscous_friction", "coulomb_friction", "bias_force", "v_eps",
         ):
             if hasattr(model, attr):
                 val = getattr(model, attr)

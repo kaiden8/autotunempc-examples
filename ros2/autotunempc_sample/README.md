@@ -1,6 +1,6 @@
 # autotunempc_sample (Untuned Public Unicycle Reference Package)
 
-Public Apache-2.0 reference sample of the unicycle ROS 2 controller package (`autotunempc_sample`) for ROS 2 Humble, Jazzy, and Rolling. Not a hardware safety loop. Tuned weights, hardware presets (`turtlebot4`, `clearpath_jackal`, `f1tenth_ackermann`, `generic_rover`), multi-circle / Ackermann / USV / quadcopter exports, SysID, and zero-Python C++20 `rclcpp_lifecycle` + `nav2_core::Controller` packages come from https://autotunempc.com.
+Public Apache-2.0 reference sample of the unicycle ROS 2 controller package (`autotunempc_sample`) for ROS 2 Humble, Jazzy, and Rolling. Not a hardware safety loop. Tuned weights, hardware presets (`turtlebot4`, `clearpath_jackal`, `f1tenth_ackermann`, `generic_rover`), multi-circle / Ackermann / USV / quadcopter / 1-DOF electromechanical exports, multi-step SysID, and zero-Python C++20 `rclcpp_lifecycle` + `nav2_core::Controller` packages come from https://autotunempc.com.
 
 ```bash
 source /opt/ros/humble/setup.bash
@@ -28,6 +28,8 @@ python3 -m pytest test/test_smoke.py test/test_sil_wcet.py
 See `METHODS_AND_TUNING.md` for the complete discrete dynamics equations, tuned `Q`/`R`/`Rd`/`Qf` matrices, constraints, safety state machine (`/mpc/health`), and measured solve-time statistics.
 
 `enable_stamped_cmd_vel` defaults to false. The node advertises one `/cmd_vel` publisher: `geometry_msgs/msg/Twist` when false, `geometry_msgs/msg/TwistStamped` when true. Stamped messages use the node clock and `cmd_vel_frame_id` (default `base_link`).
+
+For `ackermann` vehicles, `ackermann_twist_mode` in `config/mpc_params.yaml` defaults to `"yaw_rate"`, converting internal steering angle $\delta$ (`rad`) into true body yaw rate $\dot{\psi} = v \tan(\delta) / (L (1 + K_{\text{us}} v^2))$ (`rad/s`) on `Twist.angular.z` (standard ROS 2 / Nav2 convention). Set `ackermann_twist_mode: "steering_angle"` only if your hardware bridge expects raw steering angle (`rad`) in `Twist.angular.z`. See `THIRD_PARTY_LICENSES.txt` alongside `LICENSE` for third-party runtime notices.
 
 `actuator_delay_steps` in `config/mpc_params.yaml` is the number of commands already in flight. 0 leaves the solve unchanged. The node clears that FIFO on startup, when `/odom` goes stale, and when the safe stop publishes zero velocity.
 

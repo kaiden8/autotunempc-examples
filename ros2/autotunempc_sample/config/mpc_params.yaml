@@ -1,6 +1,6 @@
 mpc_controller:
   ros__parameters:
-    engine_commit: "3eff00423abe9e43033d965a46e9bdd8ffe3f41b"
+    engine_commit: "7ca8bbe846a90a1465d04658e8cc1223c70bbf05"
     plant: "UnicycleKinematicModel"
     dt: 0.1
     horizon: 12
@@ -11,6 +11,7 @@ mpc_controller:
     solve_overrun_s: 0.0
     health_topic: "/mpc/health"
     enable_stamped_cmd_vel: false
+    ackermann_twist_mode: "yaw_rate"
     cmd_vel_frame_id: "base_link"
     actuator_delay_steps: 0
     enable_disturbance_observer: true

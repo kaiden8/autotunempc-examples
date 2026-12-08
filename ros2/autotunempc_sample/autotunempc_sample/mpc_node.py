@@ -62,6 +62,7 @@ OBSERVER_LPF_ALPHA = 0.4665119089088967
 D_HAT_MAX = None
 D_HAT_LPF_CUTOFF_HZ = 1.0
 ENABLE_STAMPED_CMD_VEL = False
+ACKERMANN_TWIST_MODE = 'yaw_rate'
 CMD_VEL_FRAME_ID = "base_link"
 MAX_FALLBACK_STEPS = 2
 HOVER_SAFE = False
@@ -482,14 +483,24 @@ def _horizon_preview(step_index, pose, arc_hint):
         if not moving[knot]:
             if kind == "quad" and NU > 2:
                 command[2] = hover
+            if kind == "ackermann" and NX >= 5:
+                states[knot, 3] = 0.0
+                states[knot, 4] = 0.0
         elif kind == "planar" or kind == "ackermann":
             speed = float(np.hypot(velocities[knot, 0], velocities[knot, 1]))
             command[0] = speed
             if NU > 1:
-                if kind == "ackermann" and speed >= 0.05:
-                    command[1] = math.atan(float(WHEELBASE) * float(yaw_rate[knot]) / speed)
+                if kind == "ackermann":
+                    if speed >= 0.05:
+                        k_us = max(0.0, float(globals().get("UNDERSTEER_GRADIENT", 0.0) or 0.0))
+                        command[1] = math.atan(float(WHEELBASE) * (1.0 + k_us * speed * speed) * float(yaw_rate[knot]) / speed)
+                    else:
+                        command[1] = 0.0
                 else:
                     command[1] = float(yaw_rate[knot])
+            if kind == "ackermann" and NX >= 5:
+                states[knot, 3] = float(min(high[0], max(low[0], command[0])))
+                states[knot, 4] = float(min(high[1], max(low[1], command[1]))) if NU > 1 else 0.0
         elif kind == "marine":
             surge = float(states[knot, 3]) if NX > 3 else 0.0
             rate = float(states[knot, 5]) if NX > 5 else 0.0
@@ -507,6 +518,13 @@ def _horizon_preview(step_index, pose, arc_hint):
             command[1] = math.atan((float(accel[0]) + float(QUAD_DRAG) * float(velocity[0])) / hover)
             command[2] = float(accel[2]) + hover + float(QUAD_DRAG) * float(velocity[2])
         inputs[knot] = np.minimum(high, np.maximum(low, command))
+    if kind == "ackermann" and NX >= 5:
+        if horizon > 0 and bool(moving[horizon]) and NU >= 2:
+            states[horizon, 3] = float(inputs[horizon - 1, 0])
+            states[horizon, 4] = float(inputs[horizon - 1, 1])
+        else:
+            states[horizon, 3] = 0.0
+            states[horizon, 4] = 0.0
     return states, inputs, float(s0)
 
 def _observe(estimate, measured, predicted):
@@ -970,7 +988,8 @@ def _seed_obstacle_bypass(guess, state0, goal, previous):
             command[0] = speed
             if NU > 1:
                 if wheelbase > 0.0 and abs(speed) > 1e-3:
-                    command[1] = math.atan2(wheelbase * yaw_rate, speed)
+                    k_us = float(globals().get("UNDERSTEER_GRADIENT", 0.0) or 0.0)
+                    command[1] = math.atan2(wheelbase * (1.0 + k_us * speed * speed) * yaw_rate, speed)
                 else:
                     command[1] = yaw_rate
             command = np.clip(command, u_min, u_max)
@@ -1282,12 +1301,23 @@ def _as_bool(value):
     return bool(value)
 
 
-def velocity_message_fields(command, stamped, frame):
+def velocity_message_fields(command, stamped, frame, ackermann_twist_mode=None):
     """Numbers that go on Twist or TwistStamped. Smoke tests call this without ROS."""
 
     command = np.asarray(command, dtype=float).reshape(-1)
     linear_x = float(command[0]) if command.size else 0.0
-    angular_z = float(command[1]) if command.size > 1 else 0.0
+    raw_u1 = float(command[1]) if command.size > 1 else 0.0
+    mode = str(
+        ackermann_twist_mode
+        if ackermann_twist_mode is not None
+        else globals().get("ACKERMANN_TWIST_MODE", "yaw_rate")
+    )
+    if PLANT_ID == "ackermann" and command.size > 1 and mode != "steering_angle":
+        wb = max(1.0e-6, float(globals().get("WHEELBASE", 0.3) or 0.3))
+        kus = max(0.0, float(globals().get("UNDERSTEER_GRADIENT", 0.0) or 0.0))
+        angular_z = linear_x * math.tan(raw_u1) / (wb * (1.0 + kus * linear_x * linear_x))
+    else:
+        angular_z = raw_u1
     return {
         "type": "TwistStamped" if stamped else "Twist",
         "frame_id": str(frame or "base_link"),
@@ -1662,6 +1692,7 @@ def main():
             self.declare_parameter("path_topic", "/plan")
             self.declare_parameter("cmd_vel_topic", "/cmd_vel")
             self.declare_parameter("enable_stamped_cmd_vel", bool(ENABLE_STAMPED_CMD_VEL))
+            self.declare_parameter("ackermann_twist_mode", str(globals().get("ACKERMANN_TWIST_MODE", "yaw_rate")))
             self.declare_parameter("cmd_vel_frame_id", str(CMD_VEL_FRAME_ID))
             self.declare_parameter("base_frame", "base_link")
             self.declare_parameter("global_frame", "map")
@@ -1692,6 +1723,10 @@ def main():
             self._solve_ms_window = []
             self._wcet_ms = 0.0
             self._stamped = bool(self.get_parameter("enable_stamped_cmd_vel").value)
+            self._ackermann_twist_mode = str(self.get_parameter("ackermann_twist_mode").value or "yaw_rate")
+            self._delta_act_est = 0.0
+            self._last_delta_cmd = 0.0
+            self._last_lag_odom_s = None
             base_frame = str(self.get_parameter("base_frame").value) or "base_link"
             self._frame_id = str(self.get_parameter("cmd_vel_frame_id").value) or base_frame
             self._u_min_live = np.array(u_min, dtype=float).reshape(NU)
@@ -1859,6 +1894,8 @@ def main():
                     self._goal_yaw_tol = max(0.0, float(item.value))
                 elif item.name == "goal_reengage_factor":
                     self._goal_reengage = max(1.0, float(item.value))
+                elif item.name == "ackermann_twist_mode":
+                    self._ackermann_twist_mode = str(item.value or "yaw_rate")
                 elif item.name == "d_hat_lpf_cutoff_hz" and self._offset.observer is not None:
                     from autotunempc_sample.offset_free import observer_lpf_alpha
                     self._offset.observer.lpf_alpha = observer_lpf_alpha(float(dt), float(item.value), None)
@@ -2024,6 +2061,21 @@ def main():
                 self._x[3] = float(filtered[0])
                 self._x[4] = float(filtered[1])
                 self._x[5] = float(filtered[2])
+            elif PLANT_ID == "ackermann" and NX == 5:
+                dt_lag = (
+                    float(dt)
+                    if self._last_lag_odom_s is None
+                    else min(0.5, max(0.0, float(stamp_s - self._last_lag_odom_s)))
+                )
+                tau_d = float(globals().get("ACKERMANN_TAU_DELTA", 0.0) or 0.0)
+                if tau_d <= 1.0e-6:
+                    self._delta_act_est = float(self._last_delta_cmd)
+                elif dt_lag > 0.0:
+                    alpha_d = math.exp(-dt_lag / tau_d)
+                    self._delta_act_est = alpha_d * self._delta_act_est + (1.0 - alpha_d) * self._last_delta_cmd
+                self._last_lag_odom_s = stamp_s
+                self._x[3] = float(filtered[0])
+                self._x[4] = float(self._delta_act_est)
             if NX >= 2:
                 px, py = float(self._x[0]), float(self._x[1])
                 if not self._trail_pts or math.hypot(px - self._trail_pts[-1][0], py - self._trail_pts[-1][1]) >= 0.03:
@@ -2271,12 +2323,26 @@ def main():
                     cmd = np.zeros(NU, dtype=float)
                     cmd[0] = speed
                     if NU > 1:
-                        if PLANT_ID == "ackermann" and abs(speed) >= 0.05:
-                            wb = float(globals().get("WHEELBASE", 0.3) or 0.3)
-                            cmd[1] = math.atan(wb * yaw_rate / speed)
+                        if PLANT_ID == "ackermann":
+                            if abs(speed) >= 0.05:
+                                wb = float(globals().get("WHEELBASE", 0.3) or 0.3)
+                                kus = max(0.0, float(globals().get("UNDERSTEER_GRADIENT", 0.0) or 0.0))
+                                cmd[1] = math.atan(wb * (1.0 + kus * speed * speed) * yaw_rate / speed)
+                            else:
+                                cmd[1] = 0.0
                         else:
                             cmd[1] = yaw_rate
                     input_rows[knot] = np.clip(cmd, low, high)
+                    if PLANT_ID == "ackermann" and NX == 5 and NU >= 2:
+                        state_rows[knot, 3] = float(input_rows[knot, 0])
+                        state_rows[knot, 4] = float(input_rows[knot, 1])
+                if PLANT_ID == "ackermann" and NX == 5:
+                    if horizon > 0 and NU >= 2 and (best + horizon < n_poses - 1):
+                        state_rows[horizon, 3] = float(input_rows[horizon - 1, 0])
+                        state_rows[horizon, 4] = float(input_rows[horizon - 1, 1])
+                    else:
+                        state_rows[horizon, 3] = 0.0
+                        state_rows[horizon, 4] = 0.0
             # Pure bearing alignment during final XY closure, then clean in-place yaw finish.
             end_gap = (
                 math.hypot(float(state_rows[-1, 0] - terminal[0]), float(state_rows[-1, 1] - terminal[1]))
@@ -2586,7 +2652,11 @@ def main():
                 self._cmd.publish(twist)
                 self._publish_px4(float(command[0]), float(command[1]), float(command[2]))
                 return
-            fields = velocity_message_fields(command, self._stamped, self._frame_id)
+            if NU >= 2:
+                self._last_delta_cmd = float(command[1])
+            fields = velocity_message_fields(
+                command, self._stamped, self._frame_id, self._ackermann_twist_mode
+            )
             if self._stamped:
                 message = self._stamp_type()
                 message.header.stamp = self.get_clock().now().to_msg()

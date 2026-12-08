@@ -71,6 +71,7 @@ _CLASS_NAMES = {
     "QuadrotorOuterModel": "quadrotor_3d",
     "ThermalValveModel": "thermal_valve_process",
     "AntiSwayCraneModel": "anti_sway_crane",
+    "Electromechanical1DofModel": "electromechanical_1dof",
 }
 
 
