@@ -19,7 +19,17 @@ from autotunempc_sample.planner.result import PlanResult
 from autotunempc_sample.planner.se2_hybrid_astar import plan_se2
 
 
-_SE2 = {"icr_skid_steer", "ackermann", "unicycle", "unicycle_kinematics", "marine_usv"}
+_SE2 = {
+    "icr_skid_steer",
+    "ackermann",
+    "unicycle",
+    "unicycle_kinematics",
+    "turtlebot4",
+    "clearpath_jackal",
+    "f1tenth_ackermann",
+    "generic_rover",
+    "marine_usv",
+}
 _QUAD = {"quadrotor_3d", "quadrotor"}
 
 

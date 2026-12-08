@@ -12,9 +12,12 @@ CasADi install can construct. qpOASES is the one that ships inside CasADi.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
+import shutil
 import subprocess
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,6 +25,26 @@ from pathlib import Path
 import numpy as np
 
 CACHE_DIR = Path(os.environ.get("MPC_RT_CACHE", "/tmp/autotunempc_rt_cache"))
+
+
+@contextlib.contextmanager
+def _quiet_c_stdout():
+    """Silence C++ qpOASES/QRQP license banners written directly to file descriptor 1."""
+
+    try:
+        saved_fd = os.dup(1)
+    except OSError:
+        yield
+        return
+    try:
+        with open(os.devnull, "w", encoding="utf-8") as sink:
+            os.dup2(sink.fileno(), 1)
+        yield
+    finally:
+        try:
+            os.dup2(saved_fd, 1)
+        finally:
+            os.close(saved_fd)
 
 
 def fatrop_plugin_available() -> bool:
@@ -108,6 +131,11 @@ class RealTimeSolver:
         input_weight=None,
         slew_weight=None,
         terminal_weight=None,
+        cross_weight=None,
+        output_rate_weight=None,
+        pv_lin_x=None,
+        pv_lin_u=None,
+        pv_lin_xf=None,
         n_half: int | None = None,
         allow_ipopt_fallback: bool = True,
     ) -> None:
@@ -127,6 +155,38 @@ class RealTimeSolver:
         self.allow_ipopt_fallback = bool(allow_ipopt_fallback)
         self._Q, self._R, self._Rd, self._Qf = self._resolve_weights(
             stage_weight, input_weight, slew_weight, terminal_weight
+        )
+        self._N = (
+            np.zeros((self.nx, self.nu), dtype=float)
+            if cross_weight is None
+            else np.asarray(cross_weight, dtype=float).reshape(self.nx, self.nu)
+        )
+        raw_c = getattr(model, "output_matrix", None)
+        self._output_map = (
+            np.eye(self.nx, dtype=float)
+            if raw_c is None
+            else np.asarray(raw_c, dtype=float).reshape(-1, self.nx)
+        )
+        ny = int(self._output_map.shape[0])
+        self._output_rate_w = (
+            np.zeros(ny, dtype=float)
+            if output_rate_weight is None
+            else np.asarray(output_rate_weight, dtype=float).reshape(ny)
+        )
+        self._pv_lin_x = (
+            np.zeros(self.nx, dtype=float)
+            if pv_lin_x is None
+            else np.asarray(pv_lin_x, dtype=float).reshape(self.nx)
+        )
+        self._pv_lin_u = (
+            np.zeros(self.nu, dtype=float)
+            if pv_lin_u is None
+            else np.asarray(pv_lin_u, dtype=float).reshape(self.nu)
+        )
+        self._pv_lin_xf = (
+            np.zeros(self.nx, dtype=float)
+            if pv_lin_xf is None
+            else np.asarray(pv_lin_xf, dtype=float).reshape(self.nx)
         )
         self.backend_used = backend
         self.fallback = ""
@@ -204,6 +264,11 @@ class RealTimeSolver:
         input_weight=None,
         slew_weight=None,
         terminal_weight=None,
+        cross_weight=None,
+        output_rate_weight=None,
+        pv_lin_x=None,
+        pv_lin_u=None,
+        pv_lin_xf=None,
     ) -> str:
         nx = int(model.n_state)
         nu = int(model.n_input)
@@ -214,10 +279,17 @@ class RealTimeSolver:
         q, r, rd, qf = cls._resolve_weights_for(
             nx, nu, dim, stage_weight, input_weight, slew_weight, terminal_weight
         )
+        raw_c = getattr(model, "output_matrix", None)
+        ny = nx if raw_c is None else int(np.asarray(raw_c, dtype=float).shape[0])
+        nc = np.zeros((nx, nu), dtype=float) if cross_weight is None else np.asarray(cross_weight, dtype=float).reshape(nx, nu)
+        rw = np.zeros(ny, dtype=float) if output_rate_weight is None else np.asarray(output_rate_weight, dtype=float).reshape(ny)
+        lx = np.zeros(nx, dtype=float) if pv_lin_x is None else np.asarray(pv_lin_x, dtype=float).reshape(nx)
+        lu = np.zeros(nu, dtype=float) if pv_lin_u is None else np.asarray(pv_lin_u, dtype=float).reshape(nu)
+        lxf = np.zeros(nx, dtype=float) if pv_lin_xf is None else np.asarray(pv_lin_xf, dtype=float).reshape(nx)
         bounds = model.bounds
         blob = "|".join(
             [
-                "rt_v2",
+                "rt_v3",
                 type(model).__name__,
                 ",".join(cls._model_param_items_for(model)),
                 str(h),
@@ -236,6 +308,11 @@ class RealTimeSolver:
                 r.round(6).tobytes().hex(),
                 rd.round(6).tobytes().hex(),
                 qf.round(6).tobytes().hex(),
+                nc.round(6).tobytes().hex(),
+                rw.round(6).tobytes().hex(),
+                lx.round(6).tobytes().hex(),
+                lu.round(6).tobytes().hex(),
+                lxf.round(6).tobytes().hex(),
                 f"{float(model.dt):.9g}",
             ]
         )
@@ -250,6 +327,11 @@ class RealTimeSolver:
             input_weight=self._R,
             slew_weight=self._Rd,
             terminal_weight=self._Qf,
+            cross_weight=self._N,
+            output_rate_weight=self._output_rate_w,
+            pv_lin_x=self._pv_lin_x,
+            pv_lin_u=self._pv_lin_u,
+            pv_lin_xf=self._pv_lin_xf,
         )
 
     def _state_box(self) -> tuple[np.ndarray, np.ndarray]:
@@ -298,6 +380,14 @@ class RealTimeSolver:
         control = self._R
         slew = self._Rd
         terminal_w = self._Qf
+        cross = self._N
+        has_cross = bool(np.any(cross != 0.0))
+        has_lin_x = bool(np.any(self._pv_lin_x != 0.0))
+        has_lin_u = bool(np.any(self._pv_lin_u != 0.0))
+        has_lin_xf = bool(np.any(self._pv_lin_xf != 0.0))
+        has_rate = bool(np.any(self._output_rate_w > 0.0))
+        c_dm = ca.DM(self._output_map)
+        rw_dm = ca.DM(self._output_rate_w)
         dynamics = [states[:, 0] - measured]
         corridors = []
         slew_rows = []
@@ -311,6 +401,15 @@ class RealTimeSolver:
             u_err = inputs[:, stage_index] - u_ref_traj[:, stage_index]
             cost = cost + ca.dot(error, ca.DM(stage) @ error)
             cost = cost + ca.dot(u_err, ca.DM(control) @ u_err)
+            if has_cross:
+                cost = cost + 2.0 * ca.dot(error, ca.DM(cross) @ u_err)
+            if has_lin_x:
+                cost = cost + ca.dot(ca.DM(self._pv_lin_x), error)
+            if has_lin_u:
+                cost = cost + ca.dot(ca.DM(self._pv_lin_u), u_err)
+            if has_rate:
+                y_rate = ca.mtimes(c_dm, successor - states[:, stage_index]) / float(model.dt)
+                cost = cost + ca.dot(y_rate, rw_dm * y_rate)
             cost = cost + ca.dot(delta, ca.DM(slew) @ delta)
             position = states[: self.dim, stage_index]
             a_stage = ca.reshape(matrix_a[:, stage_index], n_half, self.dim)
@@ -318,6 +417,8 @@ class RealTimeSolver:
             cost = cost + 400.0 * ca.sum1(slacks[:, stage_index]) + 40.0 * ca.sumsqr(slacks[:, stage_index])
         terminal = states[:, N] - ref_traj[:, N]
         cost = cost + ca.dot(terminal, ca.DM(terminal_w) @ terminal)
+        if has_lin_xf:
+            cost = cost + ca.dot(ca.DM(self._pv_lin_xf), terminal)
         position_n = states[: self.dim, N]
         a_last = ca.reshape(matrix_a[:, N], n_half, self.dim)
         corridors.append(ca.mtimes(a_last, position_n) - vector_b[:, N] - slacks[:, N])
@@ -376,8 +477,6 @@ class RealTimeSolver:
         self._oracle_sx = oracle
         self._oracle = oracle
         self._library = None
-        if self.codegen and self.backend != "fatrop":
-            self._oracle = self._compile_oracle(oracle)
         self._ipopt = self._make("ipopt")
         self._sqp = None
         self._stage = None
@@ -450,6 +549,14 @@ class RealTimeSolver:
         control_weight = self._R
         slew_weight = self._Rd
         terminal_weight = self._Qf
+        cross_w = self._N
+        has_cross = bool(np.any(cross_w != 0.0))
+        has_lin_x = bool(np.any(self._pv_lin_x != 0.0))
+        has_lin_u = bool(np.any(self._pv_lin_u != 0.0))
+        has_lin_xf = bool(np.any(self._pv_lin_xf != 0.0))
+        has_rate = bool(np.any(self._output_rate_w > 0.0))
+        c_dm = ca.DM(self._output_map)
+        rw_dm = ca.DM(self._output_rate_w)
         rows = []
         cost = 0
         for stage in range(N):
@@ -462,12 +569,23 @@ class RealTimeSolver:
             delta = controls[stage] - previous if stage == 0 else controls[stage] - controls[stage - 1]
             cost = cost + ca.dot(error, ca.DM(stage_weight) @ error)
             cost = cost + ca.dot(u_err, ca.DM(control_weight) @ u_err)
+            if has_cross:
+                cost = cost + 2.0 * ca.dot(error, ca.DM(cross_w) @ u_err)
+            if has_lin_x:
+                cost = cost + ca.dot(ca.DM(self._pv_lin_x), error)
+            if has_lin_u:
+                cost = cost + ca.dot(ca.DM(self._pv_lin_u), u_err)
+            if has_rate:
+                y_rate = ca.mtimes(c_dm, successor - states[stage]) / float(model.dt)
+                cost = cost + ca.dot(y_rate, rw_dm * y_rate)
             cost = cost + ca.dot(delta, ca.DM(slew_weight) @ delta)
             cost = cost + 400.0 * ca.sum1(slacks[stage]) + 40.0 * ca.sumsqr(slacks[stage])
         a_last = ca.reshape(matrix_a[:, N], n_half, self.dim)
         rows.append(ca.mtimes(a_last, states[N][: self.dim]) - vector_b[:, N] - slacks[N])
         terminal = states[N] - ref_traj[:, N]
         cost = cost + ca.dot(terminal, ca.DM(terminal_weight) @ terminal)
+        if has_lin_xf:
+            cost = cost + ca.dot(ca.DM(self._pv_lin_xf), terminal)
         cost = cost + 400.0 * ca.sum1(slacks[N]) + 40.0 * ca.sumsqr(slacks[N])
         constraint = ca.vertcat(*rows)
         oracle = ca.Function(
@@ -531,18 +649,73 @@ class RealTimeSolver:
         loaded(probe_x, probe_p)
         return loaded
 
+    def _load_or_compile_nlpsol(self, name: str, plugin: str, stem: str, options: dict, *, record_primary: bool = False):
+        import casadi as ca
+
+        sym_opts = dict(options)
+        sym_opts["expand"] = True
+        if not self.codegen:
+            with _quiet_c_stdout():
+                return ca.nlpsol(name, plugin, self._nlp, sym_opts)
+
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        library = self.cache_dir / f"{stem}.so"
+        run_opts = {k: v for k, v in options.items() if k != "expand"}
+        if library.exists():
+            try:
+                with _quiet_c_stdout():
+                    loaded = ca.nlpsol(name, plugin, str(library), run_opts)
+                if record_primary or self._library is None:
+                    self._library = library
+                return loaded
+            except Exception:
+                pass
+
+        with _quiet_c_stdout():
+            proto = ca.nlpsol(name + "_proto", plugin, self._nlp, sym_opts)
+        if shutil.which("gcc") is None:
+            return proto
+
+        with tempfile.TemporaryDirectory(dir=self.cache_dir, prefix=f".{stem}_") as tmp:
+            tmp_path = Path(tmp)
+            c_name = f"{stem}.c"
+            here = Path.cwd()
+            try:
+                os.chdir(tmp_path)
+                proto.generate_dependencies(c_name)
+            finally:
+                os.chdir(here)
+            generated = tmp_path / c_name
+            if not generated.exists():
+                generated = here / c_name
+            tmp_so = tmp_path / f"{stem}.so"
+            subprocess.check_call(
+                ["gcc", "-O3", "-shared", "-fPIC", "-o", str(tmp_so), str(generated)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            os.replace(tmp_so, library)
+
+        if record_primary or self._library is None:
+            self._library = library
+        with _quiet_c_stdout():
+            return ca.nlpsol(name, plugin, str(library), run_opts)
+
     def _make(self, backend: str):
         import casadi as ca
 
         problem = self._nlp
-        compiled = {"jit": True, "compiler": "shell", "jit_options": {"flags": ["-O3"], "verbose": False}} if self.codegen else {}
+        sig = self._signature()
         if backend == "sqp_rti":
             qpsol = sqp_qpsol_name()
             quiet = {"print_time": False, "error_on_fail": False}
             if qpsol == "qpoases":
                 quiet["printLevel"] = "none"
+            elif qpsol == "qrqp":
+                quiet["print_header"] = False
+                quiet["print_iter"] = False
+                quiet["print_info"] = False
             options = {
-                "expand": not self.codegen,
                 "qpsol": qpsol,
                 "qpsol_options": quiet,
                 "max_iter": self.sqp_iterations,
@@ -556,24 +729,27 @@ class RealTimeSolver:
                 "print_time": False,
                 "error_on_fail": False,
             }
-            options.update(compiled)
-            return ca.nlpsol("rt_sqp_" + self._signature(), "sqpmethod", problem, options)
+            return self._load_or_compile_nlpsol(
+                "rt_sqp_" + sig,
+                "sqpmethod",
+                "rt_sqp_" + sig,
+                options,
+                record_primary=False,
+            )
         if backend == "fatrop":
             if not fatrop_plugin_available():
                 raise RuntimeError("fatrop plugin is not available")
             equality = [True] * self._n_eq + [False] * (len(self._lower_g) - self._n_eq)
             options = {
-                "expand": not self.codegen,
+                "expand": True,
                 "structure_detection": "auto",
                 "equality": equality,
                 "print_time": False,
                 "error_on_fail": False,
                 "fatrop": {"print_level": 0, "max_iter": 20, "tol": 1e-3},
             }
-            options.update(compiled)
-            return ca.nlpsol("rt_fatrop_" + self._signature(), "fatrop", problem, options)
+            return ca.nlpsol("rt_fatrop_" + sig, "fatrop", problem, options)
         options = {
-            "expand": not self.codegen,
             "print_time": False,
             "error_on_fail": False,
             "ipopt": {
@@ -585,8 +761,13 @@ class RealTimeSolver:
                 "warm_start_init_point": "yes",
             },
         }
-        options.update(compiled)
-        return ca.nlpsol("rt_ipopt_" + self._signature(), "ipopt", problem, options)
+        return self._load_or_compile_nlpsol(
+            "rt_ipopt_" + sig,
+            "ipopt",
+            "rt_oracle_" + sig,
+            options,
+            record_primary=True,
+        )
 
     def _default_halfspaces(self, reference: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         dim = self.dim

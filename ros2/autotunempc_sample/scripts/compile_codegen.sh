@@ -36,11 +36,14 @@ sig = RealTimeSolver.signature_for(
     terminal_weight=Qf,
 )
 expected = cache / f"rt_oracle_{sig}.so"
+expected_sqp = cache / f"rt_sqp_{sig}.so"
 if expected.exists() and not force:
     print(f"codegen: oracle already built at {expected}", file=sys.stderr)
     sys.exit(0)
-if force and expected.exists():
-    expected.unlink()
+if force:
+    for candidate in (expected, expected_sqp):
+        if candidate.exists():
+            candidate.unlink()
 
 solver = RealTimeSolver(
     plant,

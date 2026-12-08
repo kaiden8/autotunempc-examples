@@ -1,20 +1,6 @@
-# Untuned unicycle sample
+# autotunempc_sample (Untuned Public Unicycle Reference Package)
 
-This package is an untuned reference sample of the unicycle controller. The ROS package name is `autotunempc_sample`.
-`colcon build --packages-select autotunempc_sample` builds it on ROS 2 Humble, Jazzy, or Rolling.
-From this directory, `pytest test/test_smoke.py` runs the smoke test (the same file also runs as `python test/test_smoke.py`).
-
-## Using With Nav2
-
-`ros2 launch autotunempc_sample nav2_bridge.launch.py` subscribes to `/local_costmap/costmap` and publishes `/cmd_vel_nav`.
-`enable_stamped_cmd_vel` stays false for Humble and Jazzy Twist. Set it true for TwistStamped.
-`use_sim_time:=true` keeps the odometry watchdog on the simulation clock.
-
-Tuned weights, multi-circle, USV, Ackermann, and quadcopter exports, SysID, and C codegen come from https://autotunempc.com.
-
-# autotunempc_sample
-
-Offline-tuned IPOPT controller for ROS 2 Humble. Jazzy and Kilted can switch the velocity message in `config/mpc_params.yaml`. Not a hardware safety loop.
+Public Apache-2.0 reference sample of the unicycle ROS 2 controller package (`autotunempc_sample`) for ROS 2 Humble, Jazzy, and Rolling. Not a hardware safety loop. Tuned weights, hardware presets (`turtlebot4`, `clearpath_jackal`, `f1tenth_ackermann`, `generic_rover`), multi-circle / Ackermann / USV / quadcopter exports, SysID, and zero-Python C++20 `rclcpp_lifecycle` + `nav2_core::Controller` packages come from https://autotunempc.com.
 
 ```bash
 source /opt/ros/humble/setup.bash
@@ -31,7 +17,7 @@ The launch file starts two nodes. `planner_node` replans at 4 Hz (2 to 5 Hz via 
 ros2 launch autotunempc_sample mpc_controller.launch.py solver_backend:=sqp_rti codegen:=true control_rate_hz:=20
 ```
 
-`solver_backend:=ipopt codegen:=true` keeps the IPOPT node and loads the compiled oracle. `control_rate_hz:=50` is the fast end of the same timer. The default launch is still IPOPT.
+`solver_backend:=ipopt codegen:=true` keeps the IPOPT node and loads the compiled `nlpsol` shared library from `MPC_RT_CACHE` (`/tmp/autotunempc_rt_cache`). `control_rate_hz:=50` is the fast end of the same timer. The default launch is still IPOPT. Note: when benchmarking paced 20–50 Hz `sqp_rti` loops on Linux hosts, set the CPU frequency governor to `performance` (`sudo cpupower frequency-set -g performance`) so `powersave` C-state/P-state idling between ticks does not downclock cores from turbo to ~800 MHz.
 
 Offline smoke and SIL/WCET verification suite, with no ROS graph:
 

@@ -8,8 +8,8 @@
 - claude mcp add --transport http autotunempc https://api.autotunempc.com/mcp
 - Support: support@autotunempc.com
 
-Free (no API key): POST /v1/validate, POST /v1/sysid, GET /v1/export/preview, and POST /v1/export with target casadi_python or acados_python.
-Paid: POST /v1/solve ($0.02 / 1 solve credit), POST /v1/autotune, POST /v1/sysid/fit, POST /v1/export/ros2-package, and POST /v1/export with target ros2_node ($1.50 / 1 autotune credit), POST /v1/templates/autotune ($2.00 / 1 autotune credit).
+Free (no API key): POST /v1/validate, POST /v1/sysid, POST /v1/pareto/explore, GET /v1/presets/hardware, GET /v1/export/preview, and POST /v1/export with target casadi_python or acados_python.
+Paid: POST /v1/solve ($0.02 / 1 solve credit), POST /v1/autotune, POST /v1/sysid/fit, POST /v1/export/ros2-package, POST /v1/export/ros2-cpp-package, and POST /v1/export with target ros2_node, ros2_package, or ros2_cpp_package ($1.50 / 1 autotune credit), POST /v1/templates/autotune ($2.00 / 1 autotune credit).
 Pack: $15 one-time (Early Hardware Builder Pack) for 250 solves and 10 autotunes.
 ROS 2 sample package (Apache-2.0): ros2/autotunempc_sample/
 Human door: X-API-Key. Agent door: HTTP 402 plus PAYMENT-SIGNATURE.

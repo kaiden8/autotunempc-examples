@@ -29,6 +29,12 @@ Q = [[14.0, 0.0, 0.0], [0.0, 14.0, 0.0], [0.0, 0.0, 6.0]]
 R = [[0.05, 0.0], [0.0, 0.03]]
 Rd = [[0.02, 0.0], [0.0, 0.015]]
 Qf = [[40.0, 0.0, 0.0], [0.0, 40.0, 0.0], [0.0, 0.0, 14.0]]
+N_CROSS = [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0]]
+OUTPUT_MATRIX = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+OUTPUT_RATE_W = [0.0, 0.0, 0.0]
+PV_LIN_X = [0.0, 0.0, 0.0]
+PV_LIN_U = [0.0, 0.0]
+PV_LIN_XF = [0.0, 0.0, 0.0]
 x_min = [-1000000.0, -1000000.0, -1000000.0]
 x_max = [1000000.0, 1000000.0, 1000000.0]
 u_min = [0.0, -1.2]
@@ -1063,6 +1069,17 @@ def _build_solver(flow):
     lower.extend([0.0] * n_state)
     upper.extend([0.0] * n_state)
     state_bias = ca.SX.sym("state_bias", n_state) if ENABLE_DISTURBANCE_OBSERVER else None
+    has_cross = bool(np.any(np.asarray(N_CROSS, dtype=float) != 0.0))
+    has_pv_lin_x = bool(np.any(np.asarray(PV_LIN_X, dtype=float) != 0.0))
+    has_pv_lin_u = bool(np.any(np.asarray(PV_LIN_U, dtype=float) != 0.0))
+    has_pv_lin_xf = bool(np.any(np.asarray(PV_LIN_XF, dtype=float) != 0.0))
+    has_output_rate = bool(np.any(np.asarray(OUTPUT_RATE_W, dtype=float) > 0.0))
+    n_cross_dm = ca.DM(N_CROSS)
+    pv_lin_x_dm = ca.DM(PV_LIN_X)
+    pv_lin_u_dm = ca.DM(PV_LIN_U)
+    pv_lin_xf_dm = ca.DM(PV_LIN_XF)
+    output_mat_dm = ca.DM(OUTPUT_MATRIX)
+    output_rate_dm = ca.DM(OUTPUT_RATE_W)
     for stage in range(horizon):
         state_error = state_nodes[:, stage] - state_ref[:, stage]
         if HEADING_INDEX >= 0:
@@ -1073,6 +1090,12 @@ def _build_solver(flow):
         input_error = input_nodes[:, stage] - input_ref[:, stage]
         cost = cost + ca.dot(state_error, ca.mtimes(stage_weight, state_error))
         cost = cost + ca.dot(input_error, ca.mtimes(input_weight, input_error))
+        if has_cross:
+            cost = cost + 2.0 * ca.dot(state_error, ca.mtimes(n_cross_dm, input_error))
+        if has_pv_lin_x:
+            cost = cost + ca.dot(pv_lin_x_dm, state_error)
+        if has_pv_lin_u:
+            cost = cost + ca.dot(pv_lin_u_dm, input_error)
         if stage == 0:
             slew = input_nodes[:, stage] - input_prev
         else:
@@ -1081,6 +1104,9 @@ def _build_solver(flow):
         predicted = flow(state_nodes[:, stage], input_nodes[:, stage], disturbance_ref[:, stage])
         if ENABLE_DISTURBANCE_OBSERVER:
             predicted = predicted + state_bias
+        if has_output_rate:
+            y_rate = ca.mtimes(output_mat_dm, predicted - state_nodes[:, stage]) / float(dt)
+            cost = cost + ca.dot(y_rate, output_rate_dm * y_rate)
         defects.append(state_nodes[:, stage + 1] - predicted)
         equality.extend([True] * n_state)
         lower.extend([0.0] * n_state)
@@ -1096,6 +1122,8 @@ def _build_solver(flow):
             for index in range(n_state)
         ])
     cost = cost + ca.dot(terminal_error, ca.mtimes(terminal_weight, terminal_error))
+    if has_pv_lin_xf:
+        cost = cost + ca.dot(pv_lin_xf_dm, terminal_error)
     cost = cost + penalty_l1 * ca.sum1(ca.vec(slack_nodes))
     cost = cost + penalty_l2 * ca.sumsqr(slack_nodes)
     for stage in range(horizon + 1):
@@ -1755,6 +1783,9 @@ def main():
             self._path_poses = []
             self._plan_ok = True
             self._trail_pts = []
+            init_backend = str(self.get_parameter("solver_backend").value)
+            if init_backend in ("sqp_rti", "fatrop") or _as_bool(self.get_parameter("codegen").value):
+                self._ensure_rt_solver(init_backend)
             self._last_prediction = None
             self._last_bias = np.zeros(NX)
             self._solve_ms_ema = None
@@ -1845,7 +1876,7 @@ def main():
                         self._rt.update_input_bounds(self._u_min_live, self._u_max_live)
             return SetParametersResult(successful=True)
 
-        def _rt_step(self, reference, backend, solve_state=None, solve_prev=None, solve_bias=None):
+        def _ensure_rt_solver(self, backend):
             if self._rt is None:
                 try:
                     from autotunempc_sample.exported_plant import PLANT
@@ -1860,12 +1891,21 @@ def main():
                         input_weight=R,
                         slew_weight=Rd,
                         terminal_weight=Qf,
+                        cross_weight=N_CROSS,
+                        output_rate_weight=OUTPUT_RATE_W,
+                        pv_lin_x=PV_LIN_X,
+                        pv_lin_u=PV_LIN_U,
+                        pv_lin_xf=PV_LIN_XF,
                         n_half=int(N_SAFE) if SAFE_CORRIDORS else None,
                     )
                     self._rt.update_input_bounds(self._u_min_live, self._u_max_live)
                 except Exception as exc:
                     self.get_logger().error("real-time solver unavailable: %s" % exc)
                     self._rt = False
+            return self._rt
+
+        def _rt_step(self, reference, backend, solve_state=None, solve_prev=None, solve_bias=None):
+            self._ensure_rt_solver(backend)
             if self._rt is False:
                 return safe_command(
                     self._controller,
