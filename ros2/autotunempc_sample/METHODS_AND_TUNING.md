@@ -15,7 +15,7 @@ Auto-generated audit and reproducibility specification bundled with this ROS 2 c
 | Safe-Corridor Halfspaces | `enabled` |
 | Actuator Delay Compensation | `0` step(s) (`0.0 ms`) |
 | Offset-Free Disturbance Observer | `enabled` (gain `0.25`, LPF cutoff `1.0 Hz`) |
-| Engine Commit | `bc98a7b3d49fb602f573888d1f1f9f51ec442896` |
+| Engine Commit | `b3277b0a459c27b5650efd1c1c4f623052c29b8e` |
 
 ## 2. Discrete Dynamics Equations
 
@@ -99,10 +99,10 @@ Export-time steady-state solve profile (host CPU, uncompiled IPOPT baseline):
 | Metric | Measured Value |
 | :--- | :--- |
 | Solver | `ipopt` (5 timed ticks after warmup) |
-| Mean Solve Time | `1.445 ms` |
-| p95 Solve Time | `1.984 ms` |
-| Worst-Case Execution Time (WCET) | `2.158 ms` |
-| Control Period Budget (`dt`) | `100.0 ms` (`97.8%` headroom) |
+| Mean Solve Time | `1.67 ms` |
+| p95 Solve Time | `2.806 ms` |
+| Worst-Case Execution Time (WCET) | `3.178 ms` |
+| Control Period Budget (`dt`) | `100.0 ms` (`96.8%` headroom) |
 
 To run the bundled offline Software-in-the-Loop (SIL) & WCET verification suite on your target machine:
 
