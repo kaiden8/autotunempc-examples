@@ -1,0 +1,32 @@
+AutoTuneMPC Exported Python ROS 2 Package — Third-Party Software Notices
+========================================================================
+
+1. Generated C99 Code vs. Python CasADi Runtime Notice
+------------------------------------------------------
+- Generated C99 code (`scripts/compile_codegen.sh` / C99 solver artifacts) consists
+  of standalone ANSI C99 mathematical functions with NO CasADi runtime dependency.
+- When running the Python `ament_python` node (`mpc_node.py`) with `solver_backend`
+  set to `ipopt`, `sqp_rti`, or `fatrop`, Python imports the user-installed `casadi`
+  package dynamically at runtime:
+  * CasADi (https://github.com/casadi/casadi) — Copyright (c) 2010-2025 Joel
+    Andersson, Joris Gillis, Moritz Diehl, KU Leuven, et al. Licensed under the
+    GNU Lesser General Public License v3.0 (LGPL-3.0). Dynamic import of an
+    unmodified system/venv `casadi` wheel complies with LGPL-3.0.
+  * IPOPT (https://github.com/coin-or/Ipopt, bundled with CasADi) — Eclipse Public
+    License v2.0 (EPL-2.0).
+
+2. NumPy & SciPy (imported dynamically from Python environment)
+---------------------------------------------------------------
+- NumPy (https://numpy.org) — Copyright (c) 2005-2025 NumPy Developers. BSD-3-Clause.
+- SciPy (https://scipy.org) — Copyright (c) 2001-2025 SciPy Developers. BSD-3-Clause.
+
+3. Optional acados / HPIPM / BLASFEO (only if linked externally by user)
+------------------------------------------------------------------------
+- acados (https://github.com/acados/acados) — BSD-2-Clause.
+- HPIPM (https://github.com/giaf/hpipm) — BSD-2-Clause.
+- BLASFEO (https://github.com/giaf/blasfeo) — BSD-2-Clause.
+
+4. ROS 2 System Packages (`rclpy`, `geometry_msgs`, `nav_msgs`, `tf2_ros`)
+--------------------------------------------------------------------------
+Distributed by Open Robotics contributors under the Apache License 2.0 and
+imported dynamically from the target system's `/opt/ros/<distro>` installation.

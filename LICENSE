@@ -1,21 +1,32 @@
-MIT License
+AutoTuneMPC Non-Commercial Evaluation & Benchmarking License
+============================================================
 
-Copyright (c) 2026 kaiden8
+Copyright (c) 2026 Kaiden Field (AutoTuneMPC)
+SPDX-License-Identifier: LicenseRef-AutoTuneMPC-Evaluation
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+1. Permitted Non-Commercial Use
+-------------------------------
+Permission is hereby granted, free of charge, to clone, inspect, compile, execute
+bundled `colcon test` / GoogleTest verification suites, and reproduce published
+AutoTuneMPC benchmarks using this evaluation sample package solely for internal
+evaluation, academic research, or benchmark verification.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+2. Commercial Deployment Prohibited Without Commercial Export
+-------------------------------------------------------------
+Commercial use, production robot/fleet deployment, customer integration, or
+redistribution inside any commercial or closed-source product is NOT permitted
+under this evaluation license and requires a paid AutoTuneMPC Commercial Export
+(https://autotunempc.com).
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+3. Evaluation Envelope Lock
+---------------------------
+This sample is compiled with `kEvaluationDemoLock = true`, clamping runtime
+velocity and acceleration bounds to the TurtleBot 4 benchmark envelope
+(v <= 0.46 m/s, |w| <= 1.90 rad/s, |a_v| <= 0.90 m/s^2, |a_w| <= 3.20 rad/s^2).
+
+4. AS-IS Disclaimer & Functional Safety
+---------------------------------------
+THIS SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND. The user owns
+physical E-stop, hardware validation, and functional-safety compliance.
+See `THIRD_PARTY_NOTICES.txt` for upstream BSD-2-Clause attribution (`acados`,
+`HPIPM`, `BLASFEO`).

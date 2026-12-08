@@ -1,0 +1,32 @@
+AutoTuneMPC Non-Commercial Evaluation & Benchmarking License
+============================================================
+
+Copyright (c) 2026 Kaiden Field (AutoTuneMPC)
+SPDX-License-Identifier: LicenseRef-AutoTuneMPC-Evaluation
+
+1. Permitted Non-Commercial Use
+-------------------------------
+Permission is hereby granted, free of charge, to clone, inspect, compile, execute
+bundled `colcon test` / GoogleTest verification suites, and reproduce published
+AutoTuneMPC benchmarks using this evaluation sample package solely for internal
+evaluation, academic research, or benchmark verification.
+
+2. Commercial Deployment Prohibited Without Commercial Export
+-------------------------------------------------------------
+Commercial use, production robot/fleet deployment, customer integration, or
+redistribution inside any commercial or closed-source product is NOT permitted
+under this evaluation license and requires a paid AutoTuneMPC Commercial Export
+(https://autotunempc.com).
+
+3. Evaluation Envelope Lock
+---------------------------
+This sample is compiled with `kEvaluationDemoLock = true`, clamping runtime
+velocity and acceleration bounds to the TurtleBot 4 benchmark envelope
+(v <= 0.46 m/s, |w| <= 1.90 rad/s, |a_v| <= 0.90 m/s^2, |a_w| <= 3.20 rad/s^2).
+
+4. AS-IS Disclaimer & Functional Safety
+---------------------------------------
+THIS SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND. The user owns
+physical E-stop, hardware validation, and functional-safety compliance.
+See `THIRD_PARTY_NOTICES.txt` for upstream BSD-2-Clause attribution (`acados`,
+`HPIPM`, `BLASFEO`).

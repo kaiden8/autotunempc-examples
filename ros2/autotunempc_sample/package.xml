@@ -3,9 +3,9 @@
 <package format="3">
   <name>autotunempc_sample</name>
   <version>0.1.0</version>
-  <description>Untuned AutoTuneMPC unicycle sample for ROS 2 Humble, Jazzy, and Rolling.</description>
+  <description>AutoTuneMPC exported IPOPT controller for ROS 2 Humble.</description>
   <maintainer email="support@autotunempc.com">AutoTuneMPC</maintainer>
-  <license>Apache-2.0</license>
+  <license>LicenseRef-AutoTuneMPC-Evaluation</license>
   <buildtool_depend>ament_python</buildtool_depend>
   <exec_depend>rclpy</exec_depend>
   <exec_depend>geometry_msgs</exec_depend>

@@ -1,6 +1,14 @@
 # AutoTuneMPC Examples
 
-ROS 2 Humble verification harness, interactive RViz2 demo, Python API clients, and empirical closed-loop benchmarks for exported AutoTuneMPC controllers (`ros2/autotunempc_sample/`).
+ROS 2 Humble verification harness, interactive RViz2 demo, Python API clients, and empirical closed-loop benchmarks for exported AutoTuneMPC evaluation controllers (`ros2/autotunempc_sample/`).
+
+## License & Commercial Exports
+
+This repository and the bundled `ros2/autotunempc_sample/` package are provided under the **AutoTuneMPC Non-Commercial Evaluation & Benchmarking License** (see [LICENSE](LICENSE) and [ros2/autotunempc_sample/LICENSE-EVALUATION.txt](ros2/autotunempc_sample/LICENSE-EVALUATION.txt)).
+
+- **Permitted:** Cloning, building, running `colcon test` / `pytest`, running the RViz2 demo, and reproducing all published benchmarks for internal evaluation, academic research, or personal non-commercial testing.
+- **Commercial / Production / Fleet Deployment:** Deploying generated controller code into commercial products, paid services, customer robots, fleets, or closed-source production firmware requires a paid **AutoTuneMPC Commercial Export** from **[https://autotunempc.com](https://autotunempc.com)** (which ships with a perpetual, royalty-free, zero-DRM `LICENSE-COMMERCIAL.txt`, full SysID & weight tuning, unlocked hardware envelopes, and zero-Python C++20 `acados` + `nav2_core::Controller` packages).
+- **Third-Party Notices:** See [ros2/autotunempc_sample/THIRD_PARTY_NOTICES.txt](ros2/autotunempc_sample/THIRD_PARTY_NOTICES.txt) for upstream open-source runtime attributions (CasADi LGPL-3.0 dynamic import, IPOPT EPL-2.0, NumPy/SciPy BSD-3-Clause, ROS 2 Apache-2.0, and optional BSD-2-Clause `acados` / `HPIPM` / `BLASFEO`).
 
 ## Unicycle ROS 2 Humble Benchmarks
 

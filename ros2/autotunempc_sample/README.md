@@ -1,6 +1,6 @@
-# autotunempc_sample (Untuned Public Unicycle Reference Package)
+# autotunempc_sample (Public Evaluation Unicycle Sample)
 
-Public Apache-2.0 reference sample of the unicycle ROS 2 controller package (`autotunempc_sample`) for ROS 2 Humble, Jazzy, and Rolling. Not a hardware safety loop. Tuned weights, hardware presets (`turtlebot4`, `clearpath_jackal`, `f1tenth_ackermann`, `generic_rover`), multi-circle / Ackermann / USV / quadcopter / 1-DOF electromechanical exports, multi-step SysID, and zero-Python C++20 `rclcpp_lifecycle` + `nav2_core::Controller` packages come from https://autotunempc.com.
+Public non-commercial evaluation sample of the unicycle ROS 2 controller package (`autotunempc_sample`) for ROS 2 Humble, Jazzy, and Kilted, governed by `LICENSE-EVALUATION.txt` (`LicenseRef-AutoTuneMPC-Evaluation`). Not a hardware safety loop. Commercial, fleet, and closed-source deployments — along with custom SysID, hardware presets (`turtlebot4`, `clearpath_jackal`, `f1tenth_ackermann`, `generic_rover`), multi-circle / Ackermann / USV / quadcopter / 1-DOF electromechanical exports, and zero-Python C++20 `acados` + `nav2_core::Controller` packages with royalty-free `LICENSE-COMMERCIAL.txt` — are available at https://autotunempc.com. See `THIRD_PARTY_NOTICES.txt` for upstream open-source attributions.
 
 ```bash
 source /opt/ros/humble/setup.bash
@@ -17,7 +17,7 @@ The launch file starts two nodes. `planner_node` replans at 4 Hz (2 to 5 Hz via 
 ros2 launch autotunempc_sample mpc_controller.launch.py solver_backend:=sqp_rti codegen:=true control_rate_hz:=20
 ```
 
-`solver_backend:=ipopt codegen:=true` keeps the IPOPT node and loads the compiled `nlpsol` shared library from `MPC_RT_CACHE` (`/tmp/autotunempc_rt_cache`). `control_rate_hz:=50` is the fast end of the same timer. The default launch is still IPOPT. Note: when benchmarking paced 20–50 Hz `sqp_rti` loops on Linux hosts, set the CPU frequency governor to `performance` (`sudo cpupower frequency-set -g performance`) so `powersave` C-state/P-state idling between ticks does not downclock cores from turbo to ~800 MHz.
+`solver_backend:=ipopt codegen:=true` keeps the IPOPT node and loads the compiled oracle. `control_rate_hz:=50` is the fast end of the same timer. The default launch is still IPOPT.
 
 Offline smoke and SIL/WCET verification suite, with no ROS graph:
 
@@ -29,7 +29,7 @@ See `METHODS_AND_TUNING.md` for the complete discrete dynamics equations, tuned 
 
 `enable_stamped_cmd_vel` defaults to false. The node advertises one `/cmd_vel` publisher: `geometry_msgs/msg/Twist` when false, `geometry_msgs/msg/TwistStamped` when true. Stamped messages use the node clock and `cmd_vel_frame_id` (default `base_link`).
 
-For `ackermann` vehicles, `ackermann_twist_mode` in `config/mpc_params.yaml` defaults to `"yaw_rate"`, converting internal steering angle $\delta$ (`rad`) into true body yaw rate $\dot{\psi} = v \tan(\delta) / (L (1 + K_{\text{us}} v^2))$ (`rad/s`) on `Twist.angular.z` (standard ROS 2 / Nav2 convention). Set `ackermann_twist_mode: "steering_angle"` only if your hardware bridge expects raw steering angle (`rad`) in `Twist.angular.z`. See `THIRD_PARTY_LICENSES.txt` alongside `LICENSE` for third-party runtime notices.
+For `ackermann` vehicles, `ackermann_twist_mode` in `config/mpc_params.yaml` defaults to `"yaw_rate"`, converting internal steering angle $\delta$ (`rad`) into true body yaw rate $\dot{\psi} = v \tan(\delta) / (L (1 + K_{\text{us}} v^2))$ (`rad/s`) on `Twist.angular.z` (standard ROS 2 / Nav2 convention). Set `ackermann_twist_mode: "steering_angle"` only if your hardware bridge expects raw steering angle (`rad`) in `Twist.angular.z`. See `THIRD_PARTY_NOTICES.txt` alongside `LICENSE-EVALUATION.txt` for third-party runtime notices.
 
 `actuator_delay_steps` in `config/mpc_params.yaml` is the number of commands already in flight. 0 leaves the solve unchanged. The node clears that FIFO on startup, when `/odom` goes stale, and when the safe stop publishes zero velocity.
 
