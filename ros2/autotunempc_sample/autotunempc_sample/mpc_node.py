@@ -2610,7 +2610,9 @@ def main():
                 status_line = f"TRACKING (err {pos_err:.2f}m)"
             hud = _Marker()
             hud.header.frame_id = base_frame
-            hud.header.stamp = stamp
+            hud.header.stamp.sec = 0
+            hud.header.stamp.nanosec = 0
+            hud.frame_locked = True
             hud.ns = "hud"
             hud.id = 0
             hud.type = _Marker.TEXT_VIEW_FACING

@@ -115,7 +115,7 @@ docker run --rm -it --net=host --name autotunempc-demo \
 **Terminal 2 — Drive all 9 scenarios in demo pacing mode (`--demo`):**
 
 ```bash
-docker exec -it autotunempc-demo python3 /ws/sim/verify_controller.py --demo
+docker exec -it autotunempc-demo bash -c "source /opt/ros/humble/setup.bash && [ -f /ws/install/setup.bash ] && source /ws/install/setup.bash; python3 /ws/sim/verify_controller.py --demo"
 ```
 
 To run the compiled C-oracle backend in the same RViz2 demo, replace `solver_backend:=ipopt` with `solver_backend:=sqp_rti codegen:=true` in Terminal 1.
