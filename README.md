@@ -5,6 +5,8 @@ Reproduce the ROS 2 Humble benchmarks locally in 2 minutes with Docker, or test 
 
 [**Try Free in Browser (`/try`)**](https://autotunempc.com/try) · [**Benchmark Suite vs. Nav2 MPPI (`/benchmarks`)**](https://autotunempc.com/benchmarks) · [**2-Min Docker Demo**](#build--run-the-headless-verification-suite)
 
+https://github.com/user-attachments/assets/970caa2a-6dc9-4b11-a296-44840f252c84
+
 ![AutoTuneMPC Benchmark Overview](https://autotunempc.com/static/benchmarks/hero_benchmark_overview.png)
 
 ### What's in This Repo vs. Custom Exports
