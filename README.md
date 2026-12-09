@@ -1,14 +1,21 @@
-# AutoTuneMPC Examples
+# AutoTuneMPC — Real-Time NMPC & Kinodynamic Planning for ROS 2 / Nav2
 
-ROS 2 Humble verification harness, interactive RViz2 demo, Python API clients, and empirical closed-loop benchmarks for exported AutoTuneMPC evaluation controllers (`ros2/autotunempc_sample/`).
+**Drop-in nonlinear MPC with safe-corridor obstacle avoidance, disturbance estimation (`d_hat`), and automated Optuna weight tuning.**  
+Reproduce the ROS 2 Humble benchmarks locally in 2 minutes with Docker, or test your own robot dynamics and weights directly in the browser with no login.
 
-## License & Commercial Exports
+[**Try Free in Browser (`/try`)**](https://autotunempc.com/try) · [**Benchmark Suite vs. Nav2 MPPI (`/benchmarks`)**](https://autotunempc.com/benchmarks) · [**2-Min Docker Demo**](#build--run-the-headless-verification-suite)
 
-This repository and the bundled `ros2/autotunempc_sample/` package are provided under the **AutoTuneMPC Non-Commercial Evaluation & Benchmarking License** (see [LICENSE](LICENSE) and [ros2/autotunempc_sample/LICENSE-EVALUATION.txt](ros2/autotunempc_sample/LICENSE-EVALUATION.txt)).
+![AutoTuneMPC Benchmark Overview](https://autotunempc.com/static/benchmarks/hero_benchmark_overview.png)
 
-- **Permitted:** Cloning, building, running `colcon test` / `pytest`, running the RViz2 demo, and reproducing all published benchmarks for internal evaluation, academic research, or personal non-commercial testing.
-- **Commercial / Production / Fleet Deployment:** Deploying generated controller code into commercial products, paid services, customer robots, fleets, or closed-source production firmware requires a paid **AutoTuneMPC Commercial Export** from **[https://autotunempc.com](https://autotunempc.com)** (which ships with a perpetual, royalty-free, zero-DRM `LICENSE-COMMERCIAL.txt`, full SysID & weight tuning, unlocked hardware envelopes, and zero-Python C++20 `acados` + `nav2_core::Controller` packages).
-- **Third-Party Notices:** See [ros2/autotunempc_sample/THIRD_PARTY_NOTICES.txt](ros2/autotunempc_sample/THIRD_PARTY_NOTICES.txt) for upstream open-source runtime attributions (CasADi LGPL-3.0 dynamic import, IPOPT EPL-2.0, NumPy/SciPy BSD-3-Clause, ROS 2 Apache-2.0, and optional BSD-2-Clause `acados` / `HPIPM` / `BLASFEO`).
+### What's in This Repo vs. Custom Exports
+
+| Tier | What You Get | License / Use |
+| :--- | :--- | :--- |
+| **This Repo (Free Eval)** | Runnable ROS 2 Humble/Jazzy/Kilted unicycle sample (`ros2/autotunempc_sample/`), Docker + RViz2 studio demo, 9-scenario verification suite, 20 offline SIL/WCET tests | Non-commercial evaluation & benchmarking (`LICENSE-EVALUATION.txt`) |
+| **Indie & Prototype Pack ($15 one-time)** | Custom plant SysID from CSV/rosbag, Optuna weight autotuning, standalone `acados`/CasADi scripts, and custom zero-Python **C++20 `acados` SQP-RTI + `nav2_core::Controller`** packages (`x86_64` + Jetson `ARM64`, zero DRM) | Solo builders, university labs, single-robot R&D prototyping |
+| **Commercial License ($499)** | Same zero-DRM C++20/Python exports + multi-robot/OEM deployment rights (`LICENSE-COMMERCIAL.txt`), PDF invoice / W-9, priority integration support | Production robots, commercial services, and fleets |
+
+> **Want to see how the compiled C++20 `acados` Nav2 plugin compares against Nav2 MPPI & Regulated Pure Pursuit?** See the full 4-suite hardware & Gazebo results at [autotunempc.com/benchmarks](https://autotunempc.com/benchmarks) (353 KB stripped binary, zero runtime heap allocations, 4.2x faster compute than MPPI).
 
 ## Unicycle ROS 2 Humble Benchmarks
 
@@ -112,3 +119,11 @@ docker exec -it autotunempc-demo python3 /ws/sim/verify_controller.py --demo
 ```
 
 To run the compiled C-oracle backend in the same RViz2 demo, replace `solver_backend:=ipopt` with `solver_backend:=sqp_rti codegen:=true` in Terminal 1.
+
+## License & Commercial Exports
+
+This repository and the bundled `ros2/autotunempc_sample/` package are provided under the **AutoTuneMPC Non-Commercial Evaluation & Benchmarking License** (see [LICENSE](LICENSE) and [ros2/autotunempc_sample/LICENSE-EVALUATION.txt](ros2/autotunempc_sample/LICENSE-EVALUATION.txt)).
+
+- **Permitted:** Cloning, building, running `colcon test` / `pytest`, running the RViz2 demo, and reproducing all published benchmarks for internal evaluation, academic research, or personal non-commercial testing.
+- **Commercial / Production / Fleet Deployment:** Deploying generated controller code into commercial products, paid services, customer robots, fleets, or closed-source production firmware requires a paid **AutoTuneMPC Commercial Export** from **[https://autotunempc.com](https://autotunempc.com)** (which ships with a perpetual, royalty-free, zero-DRM `LICENSE-COMMERCIAL.txt`, full SysID & weight tuning, unlocked hardware envelopes, and zero-Python C++20 `acados` + `nav2_core::Controller` packages).
+- **Third-Party Notices:** See [ros2/autotunempc_sample/THIRD_PARTY_NOTICES.txt](ros2/autotunempc_sample/THIRD_PARTY_NOTICES.txt) for upstream open-source runtime attributions (CasADi LGPL-3.0 dynamic import, IPOPT EPL-2.0, NumPy/SciPy BSD-3-Clause, ROS 2 Apache-2.0, and optional BSD-2-Clause `acados` / `HPIPM` / `BLASFEO`).
