@@ -1,6 +1,6 @@
-# autotunempc_sample (Public Evaluation Unicycle Sample)
+# autotunempc_sample
 
-Public non-commercial evaluation sample of the unicycle ROS 2 controller package (`autotunempc_sample`) for ROS 2 Humble, Jazzy, and Kilted, governed by `LICENSE-EVALUATION.txt` (`LicenseRef-AutoTuneMPC-Evaluation`). Not a hardware safety loop. Custom SysID, hardware presets (`turtlebot4`, `clearpath_jackal`, `f1tenth_ackermann`, `generic_rover`), multi-circle / Ackermann / USV / quadcopter / 1-DOF electromechanical exports, and zero-Python C++20 `acados` + `nav2_core::Controller` packages are available starting with the **$15 Indie Pack** (solo builders, university labs, and single-robot R&D) or the **$499 Commercial License** (perpetual, royalty-free, zero-DRM `LICENSE-COMMERCIAL.txt` for commercial, fleet, and closed-source production deployments) at https://autotunempc.com. See `THIRD_PARTY_NOTICES.txt` for upstream open-source attributions.
+Apache-2.0 unicycle reference ROS 2 controller package (`Humble`, `Jazzy`, `Kilted`) pairing a 2–5 Hz safe-corridor replanner (`planner_node`) with a real-time nonlinear MPC tracking node (`mpc_node`, supporting `ipopt` and compiled C-oracle `sqp_rti`), online disturbance estimation (`d_hat`), `/mpc/health` telemetry, and offline SIL/WCET tests. Not a certified hardware safety loop. See `LICENSE` and `THIRD_PARTY_NOTICES.txt` for license and upstream runtime attributions.
 
 ```bash
 source /opt/ros/humble/setup.bash
@@ -29,7 +29,7 @@ See `METHODS_AND_TUNING.md` for the complete discrete dynamics equations, tuned 
 
 `enable_stamped_cmd_vel` defaults to false. The node advertises one `/cmd_vel` publisher: `geometry_msgs/msg/Twist` when false, `geometry_msgs/msg/TwistStamped` when true. Stamped messages use the node clock and `cmd_vel_frame_id` (default `base_link`).
 
-For `ackermann` vehicles, `ackermann_twist_mode` in `config/mpc_params.yaml` defaults to `"yaw_rate"`, converting internal steering angle $\delta$ (`rad`) into true body yaw rate $\dot{\psi} = v \tan(\delta) / (L (1 + K_{\text{us}} v^2))$ (`rad/s`) on `Twist.angular.z` (standard ROS 2 / Nav2 convention). Set `ackermann_twist_mode: "steering_angle"` only if your hardware bridge expects raw steering angle (`rad`) in `Twist.angular.z`. See `THIRD_PARTY_NOTICES.txt` alongside `LICENSE-EVALUATION.txt` for third-party runtime notices.
+For `ackermann` vehicles, `ackermann_twist_mode` in `config/mpc_params.yaml` defaults to `"yaw_rate"`, converting internal steering angle $\delta$ (`rad`) into true body yaw rate $\dot{\psi} = v \tan(\delta) / (L (1 + K_{\text{us}} v^2))$ (`rad/s`) on `Twist.angular.z` (standard ROS 2 / Nav2 convention). Set `ackermann_twist_mode: "steering_angle"` only if your hardware bridge expects raw steering angle (`rad`) in `Twist.angular.z`. See `THIRD_PARTY_NOTICES.txt` alongside `LICENSE` for third-party runtime notices.
 
 `actuator_delay_steps` in `config/mpc_params.yaml` is the number of commands already in flight. 0 leaves the solve unchanged. The node clears that FIFO on startup, when `/odom` goes stale, and when the safe stop publishes zero velocity.
 
