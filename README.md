@@ -8,13 +8,13 @@
 [![MCP Server](https://img.shields.io/badge/MCP_Server-15_Tools_%2B_x402_v2-f59e0b?style=for-the-badge)](https://autotunempc.com/llms.txt)
 
 <p align="center">
-  <a href="https://autotunempc.com/examples#walkthrough-video" title="Watch the 90-second full-stack walkthrough">
-    <img src="assets/flagship_video_thumb.png" alt="Watch the 90-second AutoTuneMPC full-stack walkthrough (live /try, Ignition Gazebo Nav2, LattePanda Sigma, 4 physical MCUs, MCP)" width="100%" />
+  <a href="https://autotunempc.com/examples#walkthrough-video" title="Watch the 60-second full-stack walkthrough">
+    <img src="assets/flagship_video_thumb.png" alt="Watch the 60-second AutoTuneMPC full-stack walkthrough (live /try, Ignition Gazebo Nav2, LattePanda Sigma, 4 physical MCUs, MCP)" width="100%" />
   </a>
 </p>
 
 <p align="center">
-  <em>Click above to watch the <strong>90-second full-stack walkthrough</strong> (live <code>/try</code> Compare vs. Untuned, Ignition Gazebo Nav2, LattePanda Sigma SBC, 4 physical MCUs, and MCP) on <a href="https://autotunempc.com/examples#walkthrough-video">autotunempc.com/examples</a>.</em>
+  <em>Click above to watch the <strong>60-second full-stack walkthrough</strong> (live <code>/try</code> Compare vs. Untuned, Ignition Gazebo Nav2, LattePanda Sigma SBC, 4 physical MCUs, and MCP) on <a href="https://autotunempc.com/examples#walkthrough-video">autotunempc.com/examples</a>.</em>
 </p>
 
 > **What's in this public repository:** Runnable API & x402 client examples, MCP configuration snippets, and an **Apache-2.0** ROS 2 Humble/Jazzy/Kilted unicycle reference demo (`ros2/autotunempc_sample/`) you can reproduce in Docker in ~2 minutes. Custom-plant auto-tuning, multi-plant codegen, and full commercial safety stacks (Composite-CBF + Clamped ACI, P0-12 context scheduling, OOD-gated residuals) are hosted at **[autotunempc.com](https://autotunempc.com)**.
