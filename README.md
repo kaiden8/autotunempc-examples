@@ -1,73 +1,157 @@
-# autotunempc_sample — Safe-Corridor NMPC & Disturbance Observer for ROS 2 / Nav2
+# AutoTuneMPC — Examples, ROS 2 Demo & Hardware Benchmarks
 
-Runnable ROS 2 (`Humble` / `Jazzy` / `Kilted`) unicycle reference package combining a receding-horizon nonlinear MPC node (`ipopt` and compiled C-oracle `sqp_rti`), convex safe-corridor obstacle avoidance, an online disturbance observer (`d_hat`), and a 20-test offline SIL/WCET verification suite.
+**Zero-allocation C++20 `nav2_core::Controller` plugins (`acados` SQP-RTI) and bare-metal ANSI C99 MCU solvers (`TinyMPC`) — auto-tuned from your robot's physics or rosbag logs.**
 
-Reproduce all 9 ROS 2 Humble benchmark scenarios locally in ~2 minutes with Docker, or launch the RViz2 demo below.
+[![Live Workbench](https://img.shields.io/badge/Try_Live-69_Verified_Scenarios-10b981?style=for-the-badge)](https://autotunempc.com/try)
+[![Audited Benchmarks](https://img.shields.io/badge/Benchmarks-Nav2_%2B_4_MCUs_%2B_SBC-0ea5e9?style=for-the-badge)](https://autotunempc.com/benchmarks)
+[![Free Hardware Kits](https://img.shields.io/badge/Verify_On_Hardware-Free_Eval_Kits-6366f1?style=for-the-badge)](https://autotunempc.com/examples)
+[![MCP Server](https://img.shields.io/badge/MCP_Server-15_Tools_%2B_x402_v2-f59e0b?style=for-the-badge)](https://autotunempc.com/llms.txt)
 
-## Unicycle ROS 2 Humble Benchmarks
+<p align="center">
+  <img src="assets/hero_benchmark_overview.png" alt="AutoTuneMPC vs Nav2 MPPI, DWB, and RPP — 36 Ignition Gazebo TurtleBot 4 trials" width="100%" />
+</p>
 
-All numbers below were measured inside the ROS 2 Humble Docker image (`autotunempc-ros2:humble`) running `/ws/sim/verify_controller.py` across all 9 scenarios with `enable_disturbance_observer: true` (including bounded 3-obstacle weaving on `5_slalom_3obs`, popup obstacle replanning on `6_popup_replan`, blocked-goal safe stop on `4_blocked_goal`, and 25% velocity slip / `0.15 m/s` rolling drag rejection on `8_slip_25pct` and `9_drag_0p15`).
+> **What's in this public repository:** Runnable API & x402 client examples, MCP configuration snippets, and an **Apache-2.0** ROS 2 Humble/Jazzy/Kilted unicycle reference demo (`ros2/autotunempc_sample/`) you can reproduce in Docker in ~2 minutes. Custom-plant auto-tuning, multi-plant codegen, and full commercial safety stacks (Composite-CBF + Clamped ACI, P0-12 context scheduling, OOD-gated residuals) are hosted at **[autotunempc.com](https://autotunempc.com)**.
 
-### 50-Tick Steady-State Solve Latency (Docker ROS 2 Humble)
+---
 
-| Solver | Mode | Mean | p95 | Max | Throughput |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| `FieldController` (`ipopt`, `N=12`) | Flagship full safe-corridor NLP | `7.29 ms` | `8.24 ms` | `8.31 ms` | `137.2 Hz` |
-| `RealTimeSolver` (`sqp_rti`, `codegen=True`) | Compiled C-oracle SQP-RTI (full safe corridors + NLP slew + `d_hat`) | `2.60 ms` | `6.77 ms` | `9.10 ms` | `384.8 Hz` |
-| `RealTimeSolver` (`ipopt`, `codegen=True`) | Compiled C-oracle IPOPT (full safe corridors + NLP slew + `d_hat`) | `3.02 ms` | `3.43 ms` | `3.50 ms` | `331.5 Hz` |
+## Audited Performance Highlights
 
-### Flagship Safe-Corridor `ipopt` (`solver_backend: "ipopt"`, 9/9 PASS)
+Every figure below is locked to deterministic JSON artifacts and verified by `benchmarks/verify_claims.py` (see full interactive traces, side-by-side videos, and SHA-256 provenance at **[autotunempc.com/benchmarks](https://autotunempc.com/benchmarks)**).
 
-Every active convex safe corridor, obstacle halfspace, and disturbance observer (`d_hat`) term runs live in the nonlinear solver (`max_dv <= 0.70`, `max_dw <= 0.80`, `0.009–0.033 m` terminal XY error on all 8 completed goals):
+### 1. ROS 2 Nav2 C++20 `acados` SQP-RTI vs. MPPI / DWB / RPP (36 Ignition Gazebo Trials)
 
-| Scenario | Settle Time | XY Error | Yaw Error | Max `dv` / `dw` | Min Clearance | Notes |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `1_straight_2m` | `2.46 s` | `0.014 m` | `0.0 deg` | `0.70` / `0.00` | `n/a` | `plan_ok=True` |
-| `2_left_turn_90` | `3.34 s` | `0.009 m` | `2.4 deg` | `0.70` / `0.80` | `n/a` | `plan_ok=True` |
-| `3_obstacle_avoid` | `6.62 s` | `0.033 m` | `1.2 deg` | `0.70` / `0.80` | `0.41 m` | `plan_ok=True` |
-| `4_blocked_goal` | `>4 s` | `2.000 m` | `0.0 deg` | safe stop | `1.50 m` | `plan_ok=False` |
-| `5_slalom_3obs` | `9.02 s` | `0.028 m` | `0.9 deg` | `0.52` / `0.80` | `0.36 m` | `plan_ok=True`, `weave=True` |
-| `6_popup_replan` | `6.02 s` | `0.031 m` | `1.3 deg` | `0.70` / `0.80` | `0.43 m` | `plan_ok=True` |
-| `7_uturn_180` | `5.44 s` | `0.031 m` | `1.9 deg` | `0.28` / `0.80` | `n/a` | `plan_ok=True` |
-| `8_slip_25pct` | `2.72 s` | `0.010 m` | `0.3 deg` | `0.65` / `0.80` | `n/a` | `plan_ok=True` |
-| `9_drag_0p15` | `2.54 s` | `0.013 m` | `0.0 deg` | `0.70` / `0.00` | `n/a` | `plan_ok=True` |
+Identical TurtleBot 4 robot (`r = 0.175 m`), `20 Hz` loop, `v ∈ [0, 0.46] m/s`, `|ω| ≤ 1.9 rad/s`, `|a_v| ≤ 0.9 m/s²`, `|a_ω| ≤ 3.2 rad/s²`, shared `NavfnPlanner` (`use_astar=true`) and `SimpleGoalChecker` across 3 tasks × 3 seeds each — including a **`0.76 m` narrow doorway**:
 
-### Compiled C-Oracle `sqp_rti` (`solver_backend: "sqp_rti"`, 9/9 PASS)
+| Controller (`nav2_core::Controller`) | Success | Mean Sim Time | Tick Mean / p95 / Max | Mean CPU | Collisions / Recoveries / Exceptions | Heap Allocs |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **AutoTuneMPC (`acados` SQP-RTI C++20)** | **9 / 9** | **`22.94 s`** *(20% faster than MPPI)* | **`1.88 / 3.15 / 10.99 ms`** *(4.3× faster compute)* | **`13.6%`** | **`0 / 0 / 0`** | **`0`** |
+| Nav2 MPPI (`B=2000`) | 9 / 9 | `28.80 s` | `8.00 / 12.01 / 20.29 ms` | `25.8%` | `0 / 0 / 0` | dynamic |
+| Nav2 DWB | 9 / 9 | `30.72 s` | `5.68 / 7.96 / 16.57 ms` | `21.4%` | `0 / 5 / 4` | dynamic |
+| Nav2 RPP | 9 / 9 | `21.56 s` | `0.36 / 0.64 / 2.19 ms` | `10.7%` | `0 / 0 / 0` | — |
 
-Compiled C-codegen real-time SQP-RTI with full safe-corridor halfspaces, tuned weights, NLP slew constraints, and active `d_hat` disturbance compensation (`max_dv <= 0.70`, `max_dw <= 0.80`, `0.008–0.027 m` terminal XY error, `0.37–0.42 m` obstacle clearance):
+- **Dynamic Pop-Up Obstacle Safety (C++20 Composite-CBF + Clamped ACI):** Under unmapped moving pop-up obstacles, baseline MPC hits `-0.3240 m` min clearance (`23` collision ticks). Enabling Composite-CBF + Clamped ACI cuts collisions to **`0`** (`+0.0545 m` clearance, **`0.681 ms`** mean tick, **`allocs = 0`**), with deterministic Stage-2 slack-QP braking fallback on empty hard intersections. *(Clamped ACI bounds tube padding to prevent deadlocks rather than claiming unbounded asymptotic coverage.)*
 
-| Scenario | Settle Time | XY Error | Yaw Error | Max `dv` / `dw` | Min Clearance | Notes |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `1_straight_2m` | `4.16 s` | `0.010 m` | `0.0 deg` | `0.70` / `0.00` | `n/a` | `plan_ok=True` |
-| `2_left_turn_90` | `3.32 s` | `0.008 m` | `2.2 deg` | `0.70` / `0.80` | `n/a` | `plan_ok=True` |
-| `3_obstacle_avoid` | `7.14 s` | `0.014 m` | `1.9 deg` | `0.50` / `0.80` | `0.42 m` | `plan_ok=True` |
-| `4_blocked_goal` | `>4 s` | `2.000 m` | `0.0 deg` | safe stop | `1.50 m` | `plan_ok=False` |
-| `5_slalom_3obs` | `8.96 s` | `0.025 m` | `0.0 deg` | `0.53` / `0.80` | `0.37 m` | `plan_ok=True`, `weave=True` |
-| `6_popup_replan` | `7.56 s` | `0.014 m` | `1.3 deg` | `0.70` / `0.80` | `0.40 m` | `plan_ok=True` |
-| `7_uturn_180` | `6.02 s` | `0.027 m` | `4.1 deg` | `0.70` / `0.80` | `n/a` | `plan_ok=True` |
-| `8_slip_25pct` | `2.72 s` | `0.011 m` | `0.2 deg` | `0.65` / `0.65` | `n/a` | `plan_ok=True` |
-| `9_drag_0p15` | `2.54 s` | `0.014 m` | `0.0 deg` | `0.70` / `0.00` | `n/a` | `plan_ok=True` |
+### 2. Physical Edge-SBC Timing — LattePanda Sigma (Native C++20 `-O3 -Wall -Wextra -Werror`)
 
-## Auditability, Safety Heartbeat & Bundled SIL/WCET Verification
+Measured directly on **LattePanda Sigma (`13th Gen Intel Core i5-1340P`, Ubuntu 22.04.5 LTS, ROS 2 Humble, `powersave` governor)** running the full exported C++20 `ros2_cpp_package` (`1,000` ticks, `0` CBF collisions across `490` interventions, **`allocs = 0`**):
 
-Every exported ROS 2 package (including `ros2/autotunempc_sample/`) ships with:
+| Control Loop Rate | Period Budget | Mean / p95 / WCET Latency | WCET Ceiling | Mean Single-Core CPU | WCET Headroom |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **20 Hz** (Nav2 default) | `50.0 ms` | **`0.607 / 1.098 / 1.315 ms`** | **`760.6 Hz`** | **`1.21%`** | **`48.69 ms` (97.4%)** |
+| **50 Hz** (fast mobile base) | `20.0 ms` | `0.607 / 1.098 / 1.315 ms` | `760.6 Hz` | `3.03%` | `18.69 ms` (93.4%) |
+| **100 Hz** (agile / F1TENTH) | `10.0 ms` | `0.607 / 1.098 / 1.315 ms` | `760.6 Hz` | `6.07%` | `8.69 ms` (86.9%) |
 
-- **`/mpc/health` (`std_msgs/msg/String` JSON heartbeat + `/diagnostics`):** Reports real-time safety state (`OK` | `SHIFTED_FALLBACK` | `ODOM_TIMEOUT` | `BLOCKED` | `ESTOP`), `solve_ms`, `solve_ms_p95`, `wcet_ms`, `budget_ms`, `fallback_count`, `consecutive_fallbacks`, and `odom_age_ms`.
-- **`METHODS_AND_TUNING.md`:** Auto-generated audit and citation specification containing discrete dynamics equations, physical/SysID parameters, exact tuned `Q` / `R` / `Rd` / `Qf` matrices matching `config/mpc_params.yaml` bit-for-bit, input/state/slew constraints, runtime safety state machine, and export-time solve latency stats.
-- **`test/test_sil_wcet.py` & `test/test_smoke.py` (20 automated tests):** Offline SIL & WCET verification checking steady-state WCET vs. `control_rate_hz` budget (`wcet_ms < 1.5 * budget_ms`), multi-tier shifted-horizon fallback on NaN/overrun, `/odom` dropout hysteresis & pose-teleport recovery, `/mpc/health` schema, and `METHODS_AND_TUNING.md` completeness:
-  ```bash
-  python3 -m pytest -v ros2/autotunempc_sample/test/test_smoke.py ros2/autotunempc_sample/test/test_sil_wcet.py
-  ```
+*ARM64 (`aarch64`) source portability (`-O3 -Wall -Wextra -Werror`, zero x86-specific flags, `ctest` + `allocs = 0`) is verified via `aarch64` build & emulation for Raspberry Pi 5 / Jetson Orin targets.*
 
-## Build & Run the Headless Verification Suite
+### 3. Physical Silicon — 4 MCUs Across 3 CPU Architectures (Bit-Identical ANSI C99 Export)
+
+Same verbatim `tinympc_c` solver (`nx=5, nu=2, n_aug=7, N=20, dt=0.05 s, 16 ADMM iters`, `-DTINYMPC_USE_FLOAT=1 -O3 -Wall -Wextra -Werror`, `solver_c_sha256: ee99dc9f…`) compiled and timed on **4 physical microcontrollers** across **ARM, RISC-V, and Xtensa**:
+
+| Physical MCU | CPU ISA & Clock | FPU | Flash (`.text+.rodata`) | Static SRAM | Mean / p95 / WCET | WCET Rate | Meets 20 Hz? | Allocs | x86 `f64` Parity |
+| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **ESP32-S3** | Xtensa LX7 @ `240 MHz` | HW FPU-sp | `6,415 B` | **`1,984 B`** | **`1.05 / 1.05 / 1.21 ms`** | **`824.5 Hz`** | **PASS** | **`0`** | `1.15e-6` |
+| **STM32L4S5VIT6** | ARM Cortex-M4F @ `120 MHz` | `fpv4-sp-d16` | `6,844 B` | **`1,984 B`** | **`2.32 / 2.86 / 2.89 ms`** | **`345.8 Hz`** | **PASS** | **`0`** | `1.17e-6` |
+| **ESP32-C6** | RISC-V RV32IMAC @ `160 MHz` | None (soft-f32) | `12,388 B` | **`1,984 B`** | `25.72 / 25.91 / 25.96 ms` | `38.5 Hz` | **PASS** | **`0`** | `1.17e-6` |
+| **STM32G070RB** | ARM Cortex-M0+ @ `64 MHz` | None (soft-f32) | `8,968 B` | **`1,984 B`** | `175.49 / 176.48 / 177.21 ms` | `5.6 Hz` | No (5 Hz) | **`0`** | `1.17e-6` |
+
+- **STM32L4S5 Live Hardware Proofs (`B-L4S5I-IOT01A`):**
+  - **20 Hz Closed-Loop USB-UART HIL (`200` ticks, `10.0 s`):** `0.0471 m` terminal error, `0.1585 m` min clearance, `0` violations, `2.01 ms` mean MCU solve (`2.81e-6 m` parity vs. host `double`).
+  - **Live Onboard VL53L0X Laser ToF → `tinympc_obstacle_guard()`:** Real photons (`760 mm -> 39 mm`) cleanly triggered all 3 safety zones (`clear`, `slow/deflect`, `hard stop u0 = 0.0`) at `1.78 ms` WCET, `allocs = 0`.
+  - **HW FPU Speedup:** `24.78×` faster (`2.32 ms` vs. `57.47 ms` soft-`double`) on the exact same silicon.
+
+### 4. Multi-Plant & Advanced Tuning Highlights
+
+| Capability | Audited Result |
+| :--- | :--- |
+| **Omnidirectional / Swerve AMR (`omni_mecanum`)** | 3-DOF holonomic `[x, y, theta, vx, vy, omega]`, C++20/Nav2 export **`0.405 ms`** mean, `allocs = 0` |
+| **BlueROV2 4-DOF (`bluerov2_fossen`)** | 6-thruster Fossen DOB-NMPC (`0.12 s` T200 lag, `1 Hz` USBL): **`-13.5%`** KPI & **`-56.4%`** thruster chatter vs. 30-trial Optuna-PID (`2.18 ms` p95) |
+| **OOD-Gated Residual Dynamics (C++20)** | Held-out nonlinear slip/drag RMSE `-93.2%` with DOB (`-42.9%` over DOB alone); **`0.119 µs`** isolated C++20 eval (`allocs = 0`, `3.55e-15` parity); cosine-decayed to strictly `0.0` outside training envelope |
+| **Differentiable MPC (IFT KKT)** | Analytic KKT gradients verified vs. central finite differences (`rel_err < 1e-4`); up to **4.15×** lower held-out KPI than wall-matched black-box tuning on 28-parameter `bluerov2_fossen` |
+
+---
+
+## 3 Ways to Try AutoTuneMPC in 60 Seconds
+
+### A. Interactive Browser Workbench (Zero Install)
+Open **[autotunempc.com/try](https://autotunempc.com/try)** to run **69 verified scenarios** across 13 plant families (`turtlebot4`, `clearpath_jackal`, `f1tenth_ackermann`, `omni_mecanum`, `bluerov2_fossen`, quadrotors, cranes, thermal/process plants) — including one-click **"Compare vs. Untuned Baseline"** ghost trails.
+
+### B. Verify on Your Own Hardware (Free Fixed-Plant Eval Kits)
+Download our SHA-256-verified, fixed-plant (`turtlebot4`) bench evaluation kits from **[autotunempc.com/examples](https://autotunempc.com/examples)**:
+- **Kit 1 — Bare-Metal ANSI C99 MCU Kit:** Verbatim fixed-plant `tinympc_solver.c/.h` + PlatformIO (`esp32s3`, `esp32c6`) and STM32 (`stm32l4s5`, `stm32g070`) timing harnesses (`1,984 B` SRAM, `allocs = 0`).
+- **Kit 2 — ROS 2 C++20 Edge-SBC Kit:** Core zero-alloc C++20 `acados` package + `bench_1000ticks` (`20/50/100 Hz`) + safe read-only launch remapping `/cmd_vel -> /cmd_vel_autotunempc_test` (wheels-off-ground dry-run).
+- **Kit 3 — BYO-Log Readiness Check:** Inspect a 60-second `.db3` / `.mcap` / `.csv` drive log locally for sample jitter, sign flips, and actuator lag before purchasing a custom export.
+
+### C. Connect Your AI Coding Agent (MCP Server + x402 v2)
+AutoTuneMPC exposes a **15-tool Streamable HTTP MCP server** at `https://api.autotunempc.com/mcp` with 6 free discovery/simulation tools and penny-priced x402 v2 Base Mainnet USDC micro-utilities (`$0.02–$0.50`, `provenance_sha256` included):
+
+**Claude Code:**
+```bash
+claude mcp add --transport http autotunempc https://api.autotunempc.com/mcp
+```
+
+**Cursor / Windsurf / Claude Desktop** (also saved in [`mcp_config.example.json`](mcp_config.example.json)):
+```json
+{
+  "mcpServers": {
+    "autotunempc": {
+      "url": "https://api.autotunempc.com/mcp",
+      "transport": "streamable-http"
+    }
+  }
+}
+```
+
+See **[autotunempc.com/llms.txt](https://autotunempc.com/llms.txt)** and **[autotunempc.com/.well-known/x402](https://autotunempc.com/.well-known/x402)** for full tool schemas and Bazaar metadata.
+
+---
+
+## What's Free vs. Paid (Clear Licensing & IP Boundary)
+
+| Tier | What You Get | Access |
+| :--- | :--- | :--- |
+| **Free Discovery & Verification** | `/try` (69 scenarios), `POST /v1/validate`, `POST /v1/sysid` (linear A/B), `GET /v1/presets/hardware`, `GET /v1/export/preview`, fixed-plant bench evaluation kits (`/examples`, `LICENSE-EVALUATION.txt`), and the Apache-2.0 unicycle Docker demo below | Free, no API key |
+| **Tier 1 Agent Micro-Utilities** | `POST /v1/solve` (`$0.02`), `POST /v1/safety/cbf-filter` (`$0.02`), `POST /v1/mcu/feasibility` (`$0.02`), `POST /v1/safety/trajectory-audit` (`$0.05`), `POST /v1/sysid/diagnose` (`$0.05`) | 1 solve credit (`X-API-Key`) or x402 Base USDC |
+| **Tier 2 Heavy SOTA Compute** | `POST /v1/sysid/fit` (`$0.25`), `POST /v1/sysid/residual-fit` (`$0.50`), `POST /v1/verify/sil-gauntlet` (`$0.50`), `POST /v1/autotune` (`$1.00`) | 1 autotune credit (`X-API-Key`) or x402 Base USDC |
+| **Tier 3 Commercial Codegen Exports** | Custom-plant zero-DRM C++20 `nav2_core::Controller` (`ros2_cpp_package`, with Composite-CBF + Clamped ACI + P0-12 scheduling + OOD residuals), `tinympc_c`, `tinympc_micropython`, `acados_python`, `ros2_package` (`LICENSE-COMMERCIAL.txt` bundled) | **Early Builder Pack (`$15`)** at [autotunempc.com/#pricing](https://autotunempc.com/#pricing) or `$1.50` x402 Base USDC |
+| **Concierge / First-Robot Setup** | Send a 60-second `.db3`/`.mcap` rosbag + URDF limits; receive a tuned, compiled C++20 Nav2 plugin or MCU solver + SIL report | Contact [support@autotunempc.com](mailto:support@autotunempc.com) |
+
+---
+
+## Runnable Scripts in This Repository
+
+All scripts use Python's standard library only (zero extra pip dependencies):
+
+```bash
+# Free (no API key needed):
+python3 validate.py                                    # POST /v1/validate
+python3 sysid_example.py                               # POST /v1/sysid (discrete A/B fit)
+python3 export_controller.py --target ros2_cpp_package --preview  # GET /v1/export/preview
+
+# Paid (set AUTOTUNE_API_KEY from https://autotunempc.com/#pricing, or AUTOTUNE_PAYMENT_SIGNATURE for x402):
+export AUTOTUNE_API_KEY="your_pack_key"
+python3 safety_cbf_filter_example.py                   # POST /v1/safety/cbf-filter ($0.02 / 1 solve credit)
+python3 mcu_feasibility_example.py --mcu esp32s3       # POST /v1/mcu/feasibility ($0.02 / 1 solve credit)
+python3 export_controller.py --target ros2_cpp_package --out ./out
+python3 export_controller.py --target tinympc_c --out ./out
+python3 differential_drive.py                          # POST /v1/templates/autotune
+python3 battery_peak_shaving.py                        # POST /v1/templates/autotune
+python3 root_zone_irrigation.py                        # POST /v1/templates/autotune
+```
+
+---
+
+## Apache-2.0 ROS 2 Unicycle Reference Package (`ros2/autotunempc_sample/`)
+
+Reproduce the 9-scenario ROS 2 Humble safe-corridor NMPC + disturbance observer (`d_hat`) + 20-test offline SIL/WCET suite locally in Docker in ~2 minutes (licensed **Apache-2.0**):
 
 ```bash
 docker build -f ros2/Dockerfile -t autotunempc-ros2:humble .
 
-# Flagship safe-corridor IPOPT (smoke tests + 9/9 scenarios via docker compose)
+# Headless smoke tests + 9/9 scenarios (straight, 90 deg turn, obstacle avoid, blocked goal, 3-obs slalom, popup replan, 180 U-turn, 25% slip, 0.15 m/s drag):
 docker compose run --rm ros2-humble
 
-# Compiled C-oracle SQP-RTI (9/9 scenarios)
+# Compiled C-oracle SQP-RTI (9/9 scenarios, 2.60 ms mean inside Docker):
 docker run --rm autotunempc-ros2:humble bash -ec '
   python3 /ws/sim/fake_sim.py &
   SIM_PID=$!
@@ -82,12 +166,9 @@ docker run --rm autotunempc-ros2:humble bash -ec '
 '
 ```
 
-## Live RViz2 Demo (Full-Bleed 60 FPS Studio Layout)
-
-Run the dual-node safe-corridor `ipopt` stack with RViz2 (3-stage convex safe corridors, inflated obstacle halos, trimmed path, receding MPC horizon, driven trail, and `base_link`-anchored 3D HUD showing scenario, solve latency, velocities, and live `d_hat` disturbance observer):
+### Live RViz2 Demo (Full-Bleed 60 FPS Studio Layout)
 
 **Terminal 1 — Launch simulator, planner, safe-corridor MPC node, and RViz2:**
-
 ```bash
 xhost +local:docker
 docker run --rm -it --net=host --name autotunempc-demo \
@@ -97,18 +178,17 @@ docker run --rm -it --net=host --name autotunempc-demo \
   "python3 /ws/sim/fake_sim.py & exec ros2 launch autotunempc_sample mpc_controller.launch.py rviz:=true solver_backend:=ipopt"
 ```
 
-*(Or simply `docker compose up ros2-rviz`.)*
-
 **Terminal 2 — Drive all 9 scenarios in demo pacing mode (`--demo`):**
-
 ```bash
-docker exec -it autotunempc-demo bash -c "source /opt/ros/humble/setup.bash && [ -f /ws/install/setup.bash ] && source /ws/install/setup.bash; python3 /ws/sim/verify_controller.py --demo"
+docker exec -it autotunempc-demo bash -c \
+  "source /opt/ros/humble/setup.bash && [ -f /ws/install/setup.bash ] && source /ws/install/setup.bash; python3 /ws/sim/verify_controller.py --demo"
 ```
 
-To run the compiled C-oracle backend in the same RViz2 demo, replace `solver_backend:=ipopt` with `solver_backend:=sqp_rti codegen:=true` in Terminal 1.
+*(Full per-scenario tables for `ros2/autotunempc_sample/` are in [`ros2/autotunempc_sample/README.md`](ros2/autotunempc_sample/README.md) and [`ros2/autotunempc_sample/ROBUSTNESS_REPORT.md`](ros2/autotunempc_sample/ROBUSTNESS_REPORT.md).)*
 
-## License & Attribution
+---
 
-This repository and `ros2/autotunempc_sample/` are licensed under the **Apache License 2.0** (see [LICENSE](LICENSE)). Upstream runtime attributions (CasADi, IPOPT, NumPy/SciPy, ROS 2) are in [ros2/autotunempc_sample/THIRD_PARTY_NOTICES.txt](ros2/autotunempc_sample/THIRD_PARTY_NOTICES.txt).
+## Safety Notice & License
 
-*Note: This unicycle reference package was generated with [AutoTuneMPC](https://autotunempc.com), which also offers automated SysID from rosbags, Optuna weight tuning, and custom C++20 `acados` / `nav2_core::Controller` exports for other kinematic models.*
+- **Safety:** AutoTuneMPC is an offline tuning, simulation, and code-generation tool. A remote API is never a hardware safety loop. Exported code is provided AS-IS without warranty ([autotunempc.com/terms](https://autotunempc.com/terms)); physical robot deployment requires independent hardware E-stops, actuator limits, and wheels-off-ground HIL verification.
+- **License:** This public examples repository and `ros2/autotunempc_sample/` are licensed under the **Apache License 2.0** (see [LICENSE](LICENSE)). Fixed-plant evaluation kits downloaded from `/examples` carry `LICENSE-EVALUATION.txt` (non-commercial bench verification only); custom commercial exports from `/v1/export` bundle `LICENSE-COMMERCIAL.txt`.

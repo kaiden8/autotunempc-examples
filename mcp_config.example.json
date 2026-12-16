@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "autotunempc": {
+      "url": "https://api.autotunempc.com/mcp",
+      "transport": "streamable-http"
+    }
+  }
+}

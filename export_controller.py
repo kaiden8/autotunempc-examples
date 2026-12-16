@@ -1,10 +1,12 @@
-"""Download standalone scripts or ROS 2 packages from AutoTuneMPC.
+"""Download standalone scripts, ROS 2 packages, or bare-metal MCU solvers from AutoTuneMPC.
 
-casadi_python and acados_python are free; ros2_node, ros2_package, and
-ros2_cpp_package require AUTOTUNE_API_KEY.
+All full codegen export targets spend 1 autotune credit (AUTOTUNE_API_KEY) or
+$1.50 Base USDC via x402 v2. Use ``--preview`` to inspect the free export
+manifest (file tree, dependencies, and ROS 2 topics) without an API key.
 
-Kinematic ICR skid-steer. Lateral velocity is slip times yaw rate.
-This is not a dynamic rover model. It ignores dynamic slip.
+Example plant below: kinematic ICR skid-steer (lateral velocity = slip * yaw_rate).
+For full nonlinear slip/drag or hardware-calibrated models, run SysID from your
+own robot logs first (see https://autotunempc.com/examples).
 """
 
 from __future__ import annotations
@@ -13,15 +15,24 @@ import argparse
 import base64
 import json
 import sys
+import urllib.parse
 from pathlib import Path
 
-from client import call
+from client import call, get
 
-TARGETS = ("casadi_python", "acados_python", "ros2_node", "ros2_package", "ros2_cpp_package")
+TARGETS = (
+    "casadi_python",
+    "acados_python",
+    "ros2_node",
+    "ros2_package",
+    "ros2_cpp_package",
+    "tinympc_c",
+    "tinympc_micropython",
+)
 
 
 def payload(target: str) -> dict:
-    body = {
+    body: dict = {
         "target": target,
         "system": {
             "kind": "nonlinear",
@@ -57,28 +68,52 @@ def destination(out: str, filename: str) -> Path:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Download a standalone script or ROS 2 package.")
-    parser.add_argument("--target", choices=TARGETS, default="casadi_python")
+    parser = argparse.ArgumentParser(
+        description="Preview (free) or download (paid) a standalone script, ROS 2 package, or MCU solver."
+    )
+    parser.add_argument("--target", choices=TARGETS, default="ros2_cpp_package")
     parser.add_argument("--out", default=".", help="Directory or output path for the downloaded file.")
+    parser.add_argument(
+        "--preview",
+        action="store_true",
+        help="Call free GET /v1/export/preview (file tree & topics only, no API key required).",
+    )
     args = parser.parse_args()
+
+    if args.preview:
+        qs = urllib.parse.urlencode(
+            {
+                "plant": "icr_skid_steer",
+                "target": args.target,
+                "nav2_plugin": "true" if args.target == "ros2_cpp_package" else "false",
+            }
+        )
+        status, raw = get(f"/v1/export/preview?{qs}", authenticated=False)
+        print(status)
+        print(raw)
+        if status >= 400:
+            raise SystemExit(1)
+        return
+
     route = (
         "/v1/export/ros2-package"
         if args.target == "ros2_package"
         else ("/v1/export/ros2-cpp-package" if args.target == "ros2_cpp_package" else "/v1/export")
     )
-    needs_key = args.target in ("ros2_node", "ros2_package", "ros2_cpp_package")
-    status, raw = call(route, payload(args.target), authenticated=needs_key)
+    status, raw = call(route, payload(args.target), authenticated=True)
     if status >= 400:
         print(status, file=sys.stderr)
         print(raw, file=sys.stderr)
         raise SystemExit(1)
+
     body = json.loads(raw)
-    default_name = (
-        "autotunempc_cpp_controller.zip"
-        if args.target == "ros2_cpp_package"
-        else ("autotunempc_controller.zip" if args.target == "ros2_package" else "mpc_controller.py")
-    )
-    filename = str(body.get("filename") or default_name)
+    default_names = {
+        "ros2_cpp_package": "autotunempc_cpp_controller.zip",
+        "ros2_package": "autotunempc_controller.zip",
+        "tinympc_c": "autotunempc_tinympc_c.zip",
+        "tinympc_micropython": "autotunempc_tinympc_micropython.py",
+    }
+    filename = str(body.get("filename") or default_names.get(args.target, "mpc_controller.py"))
     written = destination(args.out, filename)
     if body.get("archive_base64"):
         written.write_bytes(base64.b64decode(body["archive_base64"]))

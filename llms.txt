@@ -1,22 +1,45 @@
-# AutoTuneMPC examples
+# AutoTuneMPC — Public Examples & Integration Reference (v1.4.3)
 
-- https://autotunempc.com
-- https://autotunempc.com/try
-- https://autotunempc.com/SKILL.md
-- https://api.autotunempc.com
-- https://api.autotunempc.com/mcp
-- claude mcp add --transport http autotunempc https://api.autotunempc.com/mcp
-- Support: support@autotunempc.com
+- Site & Interactive Workbench (69 verified scenarios): https://autotunempc.com/try
+- Audited Benchmarks (Nav2 Gazebo + 4 MCUs + LattePanda SBC): https://autotunempc.com/benchmarks
+- Free Fixed-Plant Hardware Verification Kits: https://autotunempc.com/examples
+- Full Agent & API Reference: https://autotunempc.com/llms.txt
+- Agent Skill Spec: https://autotunempc.com/SKILL.md
+- Hosted API: https://api.autotunempc.com
+- Streamable HTTP MCP Server (15 tools): https://api.autotunempc.com/mcp
+- x402 v2 Discovery Catalog (Base Mainnet USDC): https://autotunempc.com/.well-known/x402
+- Claude Code MCP Setup: `claude mcp add --transport http autotunempc https://api.autotunempc.com/mcp`
+- Thin Local CLI (PyPI): `pip install autotunempc-cli`
+- Support & Commercial Licensing: support@autotunempc.com
 
-Free (no API key): POST /v1/validate, POST /v1/sysid, POST /v1/pareto/explore, GET /v1/presets/hardware, GET /v1/export/preview, and POST /v1/export with target casadi_python or acados_python.
-Paid: POST /v1/solve ($0.02 / 1 solve credit), POST /v1/autotune, POST /v1/sysid/fit, POST /v1/export/ros2-package, POST /v1/export/ros2-cpp-package, and POST /v1/export with target ros2_node, ros2_package, or ros2_cpp_package ($1.50 / 1 autotune credit), POST /v1/templates/autotune ($2.00 / 1 autotune credit).
-ROS 2 sample package (Apache-2.0 — see LICENSE): ros2/autotunempc_sample/
-Human door: X-API-Key. Agent door: HTTP 402 plus PAYMENT-SIGNATURE.
+## Free Routes (No API Key)
+- `POST /v1/validate` — check plant shapes, bounds, Hessian PSD, and controllability
+- `POST /v1/sysid` — discrete linear A/B/dt identification from logged (t, u, y)
+- `POST /v1/pareto/explore` — bounded sandbox Pareto sweep over performance-variable weights
+- `GET /v1/presets/hardware` — verified robot presets (`turtlebot4`, `clearpath_jackal`, `f1tenth_ackermann`, `omni_mecanum`, `bluerov2_fossen`, `generic_rover`)
+- `GET /v1/export/preview` — inspect export file tree, dependencies, and ROS 2 topics (zero source leak)
+- `POST /v1/sandbox/autotune` — rate-limited 15-trial warmup preview (no codegen export)
 
-Scripts:
-- validate.py
-- export_controller.py
-- sysid_example.py
-- differential_drive.py
-- battery_peak_shaving.py
-- root_zone_irrigation.py
+## Paid Routes (`X-API-Key` Pack OR x402 v2 `PAYMENT-SIGNATURE` on Base Mainnet `eip155:8453`)
+- Tier 1 Micro-Utilities (`$0.02–$0.05` / 1 solve credit, includes `provenance_sha256`):
+  - `POST /v1/solve` (`$0.02`) — single-step MPC solve
+  - `POST /v1/safety/cbf-filter` (`$0.02`) — Composite-CBF + Clamped ACI velocity safety filter
+  - `POST /v1/mcu/feasibility` (`$0.02`) — silicon-anchored SRAM/Flash & WCET Hz feasibility across STM32/ESP32
+  - `POST /v1/safety/trajectory-audit` (`$0.05`) — trajectory clearance, kinematic, and slew audit
+  - `POST /v1/sysid/diagnose` (`$0.05`) — dead-time lag ticks, sign flips, and yaw-scrubbing diagnostics
+- Tier 2 Heavy SOTA Compute (`$0.25–$1.00` / 1 autotune credit):
+  - `POST /v1/sysid/fit` (`$0.25`) — nonlinear plant parameter + delay SysID
+  - `POST /v1/sysid/residual-fit` (`$0.50`) — OOD-gated residual MLP fit & held-out RMSE reduction (metrics only, no C++ codegen)
+  - `POST /v1/verify/sil-gauntlet` (`$0.50`) — 4-gauntlet stress test (`serpentine`, `hairpin`, `narrow_corridor`, `ambush`)
+  - `POST /v1/autotune` (`$1.00`) — TITAN / Optuna / IFT weight tuning
+- Tier 3 Full Zero-DRM Commercial Exports (`$1.50–$2.00` / 1 autotune credit):
+  - `POST /v1/export`, `POST /v1/export/ros2-package`, `POST /v1/export/ros2-cpp-package` (`$1.50`) — `casadi_python`, `acados_python`, `ros2_node`, `ros2_package`, `ros2_cpp_package` (Nav2 C++20 plugin), `tinympc_c`, `tinympc_micropython`
+  - `POST /v1/templates/autotune` (`$2.00`) — fixed template autotune
+
+## Included In This Repository
+- `ros2/autotunempc_sample/` — Apache-2.0 unicycle ROS 2 Humble/Jazzy/Kilted sample package + Docker RViz2 demo
+- `validate.py`, `sysid_example.py` — free API examples
+- `safety_cbf_filter_example.py`, `mcu_feasibility_example.py` — `$0.02` Tier 1 micro-utility examples
+- `export_controller.py` — free `--preview` or paid export downloader across all 7 targets
+- `differential_drive.py`, `battery_peak_shaving.py`, `root_zone_irrigation.py` — paid template autotune scripts
+- `mcp_config.example.json` — copy-paste MCP server configuration
