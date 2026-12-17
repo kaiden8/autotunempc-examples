@@ -7,11 +7,7 @@
 [![Free Hardware Kits](https://img.shields.io/badge/Verify_On_Hardware-Free_Eval_Kits-6366f1?style=for-the-badge)](https://autotunempc.com/examples)
 [![MCP Server](https://img.shields.io/badge/MCP_Server-15_Tools_%2B_x402_v2-f59e0b?style=for-the-badge)](https://autotunempc.com/llms.txt)
 
-<p align="center">
-  <a href="https://autotunempc.com/examples#walkthrough-video" title="Watch the 65-second full-stack walkthrough">
-    <img src="assets/flagship_video_thumb.png" alt="Watch the 65-second AutoTuneMPC full-stack walkthrough (live /try, Ignition Gazebo Nav2, Pop-Up CBF+ACI, LattePanda Sigma, 4 physical MCUs, MCP)" width="100%" />
-  </a>
-</p>
+https://github.com/user-attachments/assets/3b67a29f-803b-4a32-a7e0-6e91da6ae1b3
 
 <p align="center">
   <em>Click above to watch the <strong>65-second full-stack walkthrough</strong> (live <code>/try</code> Compare vs. Untuned, Ignition Gazebo Nav2, Pop-Up CBF+ACI dodge, LattePanda Sigma SBC, 4 physical MCUs, and MCP) on <a href="https://autotunempc.com/examples#walkthrough-video">autotunempc.com/examples</a>.</em>
