@@ -19,7 +19,7 @@ https://github.com/user-attachments/assets/3b67a29f-803b-4a32-a7e0-6e91da6ae1b3
 
 ## Audited Performance Highlights
 
-Every figure below is locked to deterministic JSON artifacts and verified by `benchmarks/verify_claims.py` (see full interactive traces, side-by-side videos, and SHA-256 provenance at **[autotunempc.com/benchmarks](https://autotunempc.com/benchmarks)**).
+Every figure below comes from deterministic benchmark JSON runs audited by SHA-256 hash—full interactive traces, side-by-side videos, and hardware provenance are published at [autotunempc.com/benchmarks](https://autotunempc.com/benchmarks).
 
 ### 1. ROS 2 Nav2 C++20 `acados` SQP-RTI vs. MPPI / DWB / RPP (36 Ignition Gazebo Trials)
 
