@@ -13,7 +13,7 @@ https://github.com/user-attachments/assets/3b67a29f-803b-4a32-a7e0-6e91da6ae1b3
   <em>Click above to watch the <strong>65-second full-stack walkthrough</strong> (live <code>/try</code> Compare vs. Untuned, Ignition Gazebo Nav2, Pop-Up CBF+ACI dodge, LattePanda Sigma SBC, 4 physical MCUs, and MCP) on <a href="https://autotunempc.com/examples#walkthrough-video">autotunempc.com/examples</a>.</em>
 </p>
 
-> **What's in this public repository:** Runnable API & x402 client examples, MCP configuration snippets, and an **Apache-2.0** ROS 2 Humble/Jazzy/Kilted unicycle reference demo (`ros2/autotunempc_sample/`) you can reproduce in Docker in ~2 minutes. Custom-plant auto-tuning, multi-plant codegen, and full commercial safety stacks (Composite-CBF + Clamped ACI, P0-12 context scheduling, OOD-gated residuals) are hosted at **[autotunempc.com](https://autotunempc.com)**.
+> **What's in this public repository:** Runnable API & x402 client examples, MCP configuration snippets, a **4WD Skid-Steer Field Rover example pack** ([`skid_steer_4wd/`](skid_steer_4wd/) — paired with the **[Sim-to-Real Quickstart Guide](https://autotunempc.com/docs/sim-to-real-quickstart)**), and an **Apache-2.0** ROS 2 Humble/Jazzy/Kilted unicycle reference demo (`ros2/autotunempc_sample/`) you can reproduce in Docker in ~2 minutes. Custom-plant auto-tuning, multi-plant codegen, and full commercial safety stacks (Composite-CBF + Clamped ACI, P0-12 context scheduling, OOD-gated residuals) are hosted at **[autotunempc.com](https://autotunempc.com)**.
 
 ---
 
@@ -31,10 +31,27 @@ Identical TurtleBot 4 robot (`r = 0.175 m`), `20 Hz` loop, `v ∈ [0, 0.46] m/s`
 
 | Controller (`nav2_core::Controller`) | Success | Mean Sim Time | Tick Mean / p95 / Max | Mean CPU | Collisions / Recoveries / Exceptions | Heap Allocs |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **AutoTuneMPC (`acados` SQP-RTI C++20)** | **9 / 9** | **`22.94 s`** *(20% faster than MPPI)* | **`1.88 / 3.15 / 10.99 ms`** *(4.3× faster compute)* | **`13.6%`** | **`0 / 0 / 0`** | **`0`** |
+| **AutoTuneMPC (`acados` SQP-RTI C++20)** | **9 / 9** | **`22.94 s`** *(20% faster than MPPI)* | **`1.88 / 3.15 / 10.99 ms`** *(4.2× faster compute)* | **`13.6%`** | **`0 / 0 / 0`** | **`0`** |
 | Nav2 MPPI (`B=2000`) | 9 / 9 | `28.80 s` | `8.00 / 12.01 / 20.29 ms` | `25.8%` | `0 / 0 / 0` | dynamic |
 | Nav2 DWB | 9 / 9 | `30.72 s` | `5.68 / 7.96 / 16.57 ms` | `21.4%` | `0 / 5 / 4` | dynamic |
 | Nav2 RPP | 9 / 9 | `21.56 s` | `0.36 / 0.64 / 2.19 ms` | `10.7%` | `0 / 0 / 0` | — |
+
+*On low-scrub indoor differential-drive (TurtleBot 4), stock **Nav2 RPP** wins both lap time (`21.56 s`) and compute (`0.36 ms`, `10.7%` CPU) with zero calibration, and **Nav2 MPPI** delivers the smoothest angular commands (`0.41 rad/s²` RMS slew) and highest doorway clearance (`0.184 m`).*
+
+### 1b. 4WD Skid-Steer Headland U-Turn & Unmapped Crate Bypass (12 Ignition Gazebo Trials)
+
+High-scrub rectangular 4WD rover (`0.62 m × 0.50 m`), `20 Hz`, `v ∈ [0, 1.0] m/s`, `|ω| ≤ 1.5 rad/s`, `R = 1.25 m` tight headland U-turn + unmapped `0.50 m × 0.50 m` crate in return crop row ([full breakdown & comparison plot](https://autotunempc.com/benchmarks#skid-steer-headland), config templates in [`skid_steer_4wd/`](skid_steer_4wd/)):
+
+| Controller (`nav2_core::Controller`) | Pass | Mean Lap | Headland CTE RMSE / Max | Crop-Row CTE RMSE / Max | Min OBB Clr | Tick Mean / p95 / WCET | Mean CPU | RMS `dv/dt` · `dw/dt` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **AutoTuneMPC (5D ICR `acados`)** | **3 / 3** | **`24.55 s`** | **`3.45 / 7.22 cm`** | `3.75 / 15.16 cm` | **`25.1 cm`** | `2.88 / 5.54 / 8.89 ms` *(allocs = 0)* | `19.3%` | `0.46 / 1.04` |
+| Nav2 RPP (stock Humble 1.1.20) | 3 / 3 | `24.62 s` | `13.83 / 27.05 cm` | `6.45 / 24.86 cm` | `21.6 cm` | **`1.23 / 2.77 / 6.06 ms`** | **`15.8%`** | `0.30 / 0.45` |
+| Nav2 DWPP (PR #5783 backport) | 3 / 3 | `24.87 s` | `12.42 / 24.02 cm` | `5.76 / 22.11 cm` | `20.7 cm` | `1.28 / 2.87 / 8.33 ms` | `16.1%` | `0.41 / 0.44` |
+| Nav2 MPPI (`B=2000`, DiffDrive) | 3 / 3 | `32.84 s` | `7.49 / 15.80 cm` | **`1.54 / 5.43 cm`** | `23.3 cm` | `10.92 / 17.16 / 32.23 ms` | `34.3%` | **`0.18 / 0.41`** |
+
+*Where RPP/DWPP and MPPI win: **Nav2 RPP / DWPP (PR #5783)** stay lightest on CPU (`1.23–1.28 ms` mean, `15.8–16.1%` CPU) with zero SysID calibration, and **Nav2 MPPI** wins straight crop-row tracking (`1.54 cm` RMSE / `5.43 cm` max) and command smoothness (`0.18 m/s²` / `0.41 rad/s²` RMS slew) at `34.3%` CPU and `32.84 s` lap time. **AutoTuneMPC** cuts tight headland CTE RMSE `3.6×–4.0×` vs. DWPP/RPP and `2.2×` vs. MPPI while matching RPP's lap time (`24.55 s`) and holding the largest min OBB clearance (`25.1 cm`) with `0/0/0` collisions/recoveries/exceptions (`allocs = 0`, `0.649 ms` core `acados` solve).*
+
+- **4WD Skid-Steer v1.5 Stack ([`skid_steer_4wd/`](skid_steer_4wd/) · [Sim-to-Real Quickstart](https://autotunempc.com/docs/sim-to-real-quickstart)):** 5-state $C^\infty$ ROC `icr_skid_steer` SysID with 3-way holdout gate (`-53.6%` vs. constant-ICR, `-94.6%` vs. diff-drive), live `alpha_terrain` adaptation via `acados` runtime `p` (`-28.0%` wet-soil RMSE / `-44.0%` max error with DOB, `allocs = 0`), slip- and bump-resilient `skid_steer_odom_node` (`-93.3%` speed RMSE / `-99.3%` yaw-rate RMSE vs. `diff_drive_controller`, `allocs = 0`), and Phase 3 zero-alloc RT jitter ring buffer + `PREEMPT_RT` hooks.
 
 - **Dynamic Pop-Up Obstacle Safety (C++20 Composite-CBF + Clamped ACI):** Under unmapped moving pop-up obstacles, baseline MPC hits `-0.3240 m` min clearance (`23` collision ticks). Enabling Composite-CBF + Clamped ACI cuts collisions to **`0`** (`+0.0545 m` clearance, **`0.681 ms`** mean tick, **`allocs = 0`**), with deterministic Stage-2 slack-QP braking fallback on empty hard intersections. *(Clamped ACI bounds tube padding to prevent deadlocks rather than claiming unbounded asymptotic coverage.)*
 
@@ -87,6 +104,7 @@ Download our SHA-256-verified, fixed-plant (`turtlebot4`) bench evaluation kits 
 - **Kit 1 — Bare-Metal ANSI C99 MCU Kit:** Verbatim fixed-plant `tinympc_solver.c/.h` + PlatformIO (`esp32s3`, `esp32c6`) and STM32 (`stm32l4s5`, `stm32g070`) timing harnesses (`1,984 B` SRAM, `allocs = 0`).
 - **Kit 2 — ROS 2 C++20 Edge-SBC Kit:** Core zero-alloc C++20 `acados` package + `bench_1000ticks` (`20/50/100 Hz`) + safe read-only launch remapping `/cmd_vel -> /cmd_vel_autotunempc_test` (wheels-off-ground dry-run).
 - **Kit 3 — BYO-Log Readiness Check:** Inspect a 60-second `.db3` / `.mcap` / `.csv` drive log locally for sample jitter, sign flips, and actuator lag before purchasing a custom export.
+- **4WD Skid-Steer Field Rover Pack ([`skid_steer_4wd/`](skid_steer_4wd/)):** Self-contained ROC `icr_skid_steer` SysID example JSON, Nav2 `MpcNav2Controller` YAML (online terrain adaptation + RT jitter ring buffer + `PREEMPT_RT` hooks), and `robot_localization` EKF + `skid_steer_odom_node` YAML paired with the **[Sim-to-Real Quickstart Guide](https://autotunempc.com/docs/sim-to-real-quickstart)**.
 
 ### C. Connect Your AI Coding Agent (MCP Server + x402 v2)
 AutoTuneMPC exposes a **15-tool Streamable HTTP MCP server** at `https://api.autotunempc.com/mcp` with 6 free discovery/simulation tools and penny-priced x402 v2 Base Mainnet USDC micro-utilities (`$0.02–$0.50`, `provenance_sha256` included):

@@ -1,0 +1,127 @@
+{
+  "fitted_params": {
+    "slip": -0.085,
+    "track_width_factor": 1.122,
+    "y_icr_bias": 0.0,
+    "turn_drag": 0.0,
+    "tau_v": 0.165,
+    "tau_omega": 0.220,
+    "roc_delta_chi": 0.576,
+    "roc_transition_radius_m": 1.09,
+    "roc_delta_x_icr": 0.099,
+    "y_icr": -0.085,
+    "x_icr": 0.085,
+    "effective_track_width_ratio": 1.122,
+    "velocity_lag_s": 0.165,
+    "yaw_lag_s": 0.220
+  },
+  "estimated_delay_steps": 1,
+  "holdout_rmse": {
+    "1": 0.00412,
+    "5": 0.00894,
+    "15": 0.01226,
+    "30": 0.01985
+  },
+  "confidence": 0.91,
+  "plant_config": {
+    "system": {
+      "kind": "nonlinear",
+      "name": "icr_skid_steer",
+      "parameters": {
+        "dt": 0.05,
+        "slip": -0.085,
+        "track_width_factor": 1.122,
+        "tau_v": 0.165,
+        "tau_omega": 0.220,
+        "roc_delta_chi": 0.576,
+        "roc_transition_radius_m": 1.09,
+        "roc_delta_x_icr": 0.099
+      },
+      "N": 20,
+      "x_min": [-30.0, -30.0, -6.2832, -0.5, -2.0],
+      "x_max": [30.0, 30.0, 6.2832, 1.5, 2.0],
+      "u_min": [0.0, -1.5],
+      "u_max": [1.0, 1.5],
+      "du_min": [-0.35, -0.55],
+      "du_max": [0.35, 0.55]
+    },
+    "x0": [0.0, 0.0, 0.0, 0.0, 0.0],
+    "x_ref": [2.0, 0.0, 0.0, 0.0, 0.0],
+    "Q": [
+      [28.0, 0.0, 0.0, 0.0, 0.0],
+      [0.0, 28.0, 0.0, 0.0, 0.0],
+      [0.0, 0.0, 8.0, 0.0, 0.0],
+      [0.0, 0.0, 0.0, 1.2, 0.0],
+      [0.0, 0.0, 0.0, 0.0, 0.6]
+    ],
+    "R": [
+      [0.08, 0.0],
+      [0.0, 0.05]
+    ],
+    "Rd": [
+      [4.0, 0.0],
+      [0.0, 2.0]
+    ],
+    "Qf": [
+      [60.0, 0.0, 0.0, 0.0, 0.0],
+      [0.0, 60.0, 0.0, 0.0, 0.0],
+      [0.0, 0.0, 16.0, 0.0, 0.0],
+      [0.0, 0.0, 0.0, 2.5, 0.0],
+      [0.0, 0.0, 0.0, 0.0, 1.2]
+    ]
+  },
+  "diagnostics": {
+    "rows": 600,
+    "dt": 0.05,
+    "dt_cv": 0.0012,
+    "irregular_dt": false,
+    "coalesced_duplicates": 0,
+    "train_rows": 480,
+    "holdout_rows": 120,
+    "loss_mode": "multistep",
+    "rollout_horizon": 15,
+    "baseline_comparison": {
+      "baseline_model": "diff_drive",
+      "identified_model": "icr_skid_steer",
+      "diff_drive_holdout_rmse": {
+        "1": 0.14120,
+        "5": 0.18940,
+        "15": 0.22665,
+        "30": 0.28110
+      },
+      "constant_icr_holdout_rmse": {
+        "1": 0.00785,
+        "5": 0.01692,
+        "15": 0.02643,
+        "30": 0.04115
+      },
+      "constant_icr_params": {
+        "slip": -0.062,
+        "track_width_factor": 1.485,
+        "y_icr_bias": 0.0,
+        "turn_drag": 0.0,
+        "tau_v": 0.168,
+        "tau_omega": 0.228
+      },
+      "roc_icr_holdout_rmse": {
+        "1": 0.00412,
+        "5": 0.00894,
+        "15": 0.01226,
+        "30": 0.01985
+      },
+      "skid_steer_holdout_rmse": {
+        "1": 0.00412,
+        "5": 0.00894,
+        "15": 0.01226,
+        "30": 0.01985
+      },
+      "roc_active": true,
+      "roc_vs_constant_rmse_15_reduction_pct": 53.61,
+      "rmse_1_reduction_pct": 97.08,
+      "rmse_5_reduction_pct": 95.28,
+      "rmse_15_reduction_pct": 94.59,
+      "rmse_30_reduction_pct": 92.94,
+      "recommended_model": "icr_skid_steer"
+    }
+  }
+}

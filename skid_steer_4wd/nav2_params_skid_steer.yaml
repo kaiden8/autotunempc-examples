@@ -1,0 +1,114 @@
+# Nav2 controller_server & local_costmap configuration for a 4WD skid-steer rover
+# running AutoTuneMPC (autotunempc::MpcNav2Controller, 5-state C-infinity ROC icr_skid_steer).
+#
+# Full guide: https://autotunempc.com/docs/sim-to-real-quickstart
+# Audited benchmarks: https://autotunempc.com/benchmarks#skid-steer-headland
+
+controller_server:
+  ros__parameters:
+    controller_frequency: 20.0
+    min_x_velocity_threshold: 0.001
+    min_y_velocity_threshold: 0.5
+    min_theta_velocity_threshold: 0.001
+    failure_tolerance: 0.3
+    odom_topic: /odometry/filtered
+    progress_checker_plugin: "progress_checker"
+    goal_checker_plugins: ["general_goal_checker"]
+    controller_plugins: ["FollowPath"]
+
+    progress_checker:
+      plugin: "nav2_controller::SimpleProgressChecker"
+      required_movement_radius: 0.30
+      movement_time_allowance: 12.0
+
+    general_goal_checker:
+      stateful: true
+      plugin: "nav2_controller::SimpleGoalChecker"
+      xy_goal_tolerance: 0.15
+      yaw_goal_tolerance: 0.20
+
+    FollowPath:
+      plugin: "autotunempc::MpcNav2Controller"
+      control_rate_hz: 20.0
+      odom_timeout_s: 0.35
+      odom_recovery_samples: 3
+      frozen_stamp_limit: 10
+      max_fallback_steps: 2
+      transform_tolerance: 0.2
+
+      # Online terrain scrub adaptation (zero-alloc delay-aligned 1D RLS -> acados runtime p)
+      enable_online_terrain_adaptation: true
+      terrain_imu_topic: "/imu/data"
+      terrain_omega_min: 0.15          # rad/s minimum yaw excitation gate
+      terrain_bump_thresh_mps2: 2.5    # |a_z - 9.81| vertical shock rejection gate
+      terrain_forgetting_factor: 0.985 # 1D RLS forgetting factor
+
+      # Disturbance observer (DOB): keep false while validating SysID & alpha_terrain,
+      # then enable to absorb additive side-slope pull or drag. OffsetFreePredictor
+      # receives live alpha_terrain so DOB and TerrainIcrAdapter do not fight.
+      enable_disturbance_observer: false
+      observer_gain: 0.20
+      d_hat_lpf_cutoff_hz: 1.0
+
+      # Phase 3 zero-allocation RT jitter telemetry & Linux PREEMPT_RT hooks
+      # Ring buffer flushes to CSV on deactivate()/cleanup() with zero hot-loop disk I/O.
+      jitter_log_csv_path: "/tmp/nav2_mpc_jitter.csv"
+      jitter_ring_capacity: 8192
+      enable_mlockall: true
+      rt_priority: 50
+
+      # Rectangular 0.62 m x 0.50 m rover corridor settings:
+      # Keep exact rectangular polygon inflation in costmaps below; set footprint_radius_m
+      # near half-width + modest corner allowance so narrow bypass gaps stay passable.
+      local_obstacle_radius_m: 4.0
+      footprint_radius_m: 0.28
+      safety_margin_m: 0.06
+      obstacle_margin_m: 0.34
+      enable_cbf_safety_filter: false
+
+      # Kinematic & slew limits matching the exported acados solver bounds
+      u_min: [0.0, -1.5]
+      u_max: [1.0, 1.5]
+      max_lin_accel: 1.2
+      max_ang_accel: 2.0
+      decel_limit: 1.2
+      max_lateral_accel: 0.85
+      cmd_slew_scale: 1.0
+      path_smooth_passes: 3
+      rotate_to_goal_xy_tol: 0.15
+      rotate_to_goal_gain: 2.2
+      rotate_to_goal_min_w: 0.25
+      goal_pos_tol: 0.08
+      goal_yaw_tol: 0.12
+
+local_costmap:
+  local_costmap:
+    ros__parameters:
+      update_frequency: 10.0
+      publish_frequency: 5.0
+      global_frame: odom
+      robot_base_frame: base_link
+      rolling_window: true
+      width: 8
+      height: 8
+      resolution: 0.05
+      # Exact rectangular 0.62 m x 0.50 m rover footprint
+      footprint: "[[0.31, 0.25], [0.31, -0.25], [-0.31, -0.25], [-0.31, 0.25]]"
+      plugins: ["obstacle_layer", "inflation_layer"]
+      obstacle_layer:
+        plugin: "nav2_costmap_2d::ObstacleLayer"
+        enabled: true
+        observation_sources: scan
+        scan:
+          topic: /scan
+          max_obstacle_height: 2.0
+          clearing: true
+          marking: true
+          data_type: "LaserScan"
+          raytrace_max_range: 8.0
+          obstacle_max_range: 8.0
+      inflation_layer:
+        plugin: "nav2_costmap_2d::InflationLayer"
+        cost_scaling_factor: 4.0
+        inflation_radius: 0.58
+      always_send_full_costmap: true

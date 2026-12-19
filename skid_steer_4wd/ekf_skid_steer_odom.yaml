@@ -1,0 +1,80 @@
+# Slip- and bump-resilient 4WD skid-steer odometry + robot_localization EKF config.
+#
+# Pairs autotunempc_cpp_controller's `skid_steer_odom_node` with `robot_localization`'s
+# `ekf_node` so raw diff_drive_controller wheel-encoder yaw is NEVER fused into Nav2.
+#
+# Full guide: https://autotunempc.com/docs/sim-to-real-quickstart
+
+skid_steer_odom_node:
+  ros__parameters:
+    imu_topic: "/imu/data"
+    joint_states_topic: "/joint_states"
+    odom_topic: "/odometry/skid_steer"
+    odom_frame: "odom"
+    base_frame: "base_link"
+    publish_tf: false                  # Let ekf_filter_node own the odom -> base_link TF
+    wheel_radius_m: 0.11
+    track_width_m: 0.42
+    front_left_joint: "front_left_wheel_joint"
+    rear_left_joint: "rear_left_wheel_joint"
+    front_right_joint: "front_right_wheel_joint"
+    rear_right_joint: "rear_right_wheel_joint"
+    # SysID parameters default to the compiled plant_config.hpp values and can be overridden here:
+    # slip: -0.085
+    # track_width_factor: 1.122
+    # roc_delta_chi: 0.576
+    # roc_transition_radius_m: 1.09
+    # roc_delta_x_icr: 0.099
+
+ekf_filter_node:
+  ros__parameters:
+    frequency: 50.0
+    sensor_timeout: 0.2
+    two_d_mode: true
+    publish_tf: true
+    map_frame: "map"
+    odom_frame: "odom"
+    base_link_frame: "base_link"
+    world_frame: "odom"
+
+    # Slip- and bump-resilient wheel twist from skid_steer_odom_node.
+    # Raw wheel-encoder pose and yaw/vyaw are explicitly DISABLED; twist.covariance[0]
+    # and [7] inflate automatically during single-wheel unloading, single-side mud spin,
+    # or dual-side slip so the EKF shifts trust to exteroceptive localization.
+    odom0: "/odometry/skid_steer"
+    odom0_config: [
+      false, false, false,   # x, y, z (disabled)
+      false, false, false,   # roll, pitch, yaw (NEVER fuse wheel-encoder yaw)
+      true,  true,  false,   # vx, vy, vz (slip/bump covariance-inflated twist)
+      false, false, false,   # vroll, vpitch, vyaw (disabled; use IMU gyro below)
+      false, false, false    # ax, ay, az
+    ]
+    odom0_queue_size: 10
+    odom0_nodelay: true
+    odom0_differential: false
+    odom0_relative: false
+
+    # IMU gyro yaw rate (angular_velocity.z) drives heading integration cleanly through scrub.
+    imu0: "/imu/data"
+    imu0_config: [
+      false, false, false,   # x, y, z
+      false, false, false,   # roll, pitch, yaw (set yaw=true only if AHRS heading is drift-free)
+      false, false, false,   # vx, vy, vz
+      false, false, true,    # vroll, vpitch, vyaw (IMU gyro angular_velocity.z)
+      false, false, false    # ax, ay, az (avoid free-integrating slope gravity bias)
+    ]
+    imu0_queue_size: 20
+    imu0_nodelay: true
+    imu0_differential: false
+    imu0_relative: false
+    imu0_remove_gravitational_acceleration: true
+
+    # Optional exteroceptive pose/twist source (LiDAR ICP, VIO, or RTK-GPS) for global drift correction:
+    # odom1: "/odometry/lidar_icp"
+    # odom1_config: [
+    #   true,  true,  false,
+    #   false, false, true,
+    #   false, false, false,
+    #   false, false, false,
+    #   false, false, false
+    # ]
