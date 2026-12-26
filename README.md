@@ -5,7 +5,7 @@
 [![Live Workbench](https://img.shields.io/badge/Try_Live-69_Verified_Scenarios-10b981?style=for-the-badge)](https://autotunempc.com/try)
 [![Audited Benchmarks](https://img.shields.io/badge/Benchmarks-Nav2_%2B_4_MCUs_%2B_SBC-0ea5e9?style=for-the-badge)](https://autotunempc.com/benchmarks)
 [![Free Hardware Kits](https://img.shields.io/badge/Verify_On_Hardware-Free_Eval_Kits-6366f1?style=for-the-badge)](https://autotunempc.com/examples)
-[![MCP Server](https://img.shields.io/badge/MCP_Server-15_Tools_%2B_x402_v2-f59e0b?style=for-the-badge)](https://autotunempc.com/llms.txt)
+[![MCP Server](https://img.shields.io/badge/MCP_Server-19_Tools_%2B_x402_v2-f59e0b?style=for-the-badge)](https://autotunempc.com/llms.txt)
 
 https://github.com/user-attachments/assets/3b67a29f-803b-4a32-a7e0-6e91da6ae1b3
 
@@ -13,13 +13,37 @@ https://github.com/user-attachments/assets/3b67a29f-803b-4a32-a7e0-6e91da6ae1b3
   <em>Click above to watch the <strong>65-second full-stack walkthrough</strong> (live <code>/try</code> Compare vs. Untuned, Ignition Gazebo Nav2, Pop-Up CBF+ACI dodge, LattePanda Sigma SBC, 4 physical MCUs, and MCP) on <a href="https://autotunempc.com/examples#walkthrough-video">autotunempc.com/examples</a>.</em>
 </p>
 
-> **What's in this public repository:** Runnable API & x402 client examples, MCP configuration snippets, a **4WD Skid-Steer Field Rover example pack** ([`skid_steer_4wd/`](skid_steer_4wd/) — paired with the **[Sim-to-Real Quickstart Guide](https://autotunempc.com/docs/sim-to-real-quickstart)**), and an **Apache-2.0** ROS 2 Humble/Jazzy/Kilted unicycle reference demo (`ros2/autotunempc_sample/`) you can reproduce in Docker in ~2 minutes. Custom-plant auto-tuning, multi-plant codegen, and full commercial safety stacks (Composite-CBF + Clamped ACI, P0-12 context scheduling, OOD-gated residuals) are hosted at **[autotunempc.com](https://autotunempc.com)**.
+> **What's in this public repository (`v1.5.0`, engine `70b0d17`):** Runnable API & x402 client examples, MCP configuration snippets, the pure-Python [`.db3`/`.mcap` rosbag-to-SysID CSV converter](tools/rosbag_to_sysid_csv.py), an Apache-2.0 **C++20 2D LiDAR dynamic-obstacle tracker** ([`ros2/lidar_obstacle_tracker_cpp/`](ros2/lidar_obstacle_tracker_cpp/)), a **4WD Skid-Steer Field Rover example pack** ([`skid_steer_4wd/`](skid_steer_4wd/) — paired with the **[Sim-to-Real Quickstart Guide](https://autotunempc.com/docs/sim-to-real-quickstart)**), and an **Apache-2.0** ROS 2 Humble/Jazzy/Kilted unicycle reference demo (`ros2/autotunempc_sample/`) you can reproduce in Docker in ~2 minutes. For the standalone **400-trial ROS 2 Jazzy + Clearpath Jackal Dynamic & 50-World BARN external benchmark**, see **[kaiden8/autotunempc-nav2-bench](https://github.com/kaiden8/autotunempc-nav2-bench)**. Custom-plant auto-tuning, multi-plant codegen, and full safety stacks are hosted at **[autotunempc.com](https://autotunempc.com)**.
 
 ---
 
-## Audited Performance Highlights
+## Audited Performance Highlights (`v1.5.0` · Engine `70b0d17`)
 
-Every figure below comes from deterministic benchmark JSON runs audited by SHA-256 hash—full interactive traces, side-by-side videos, and hardware provenance are published at [autotunempc.com/benchmarks](https://autotunempc.com/benchmarks).
+Every figure below comes from deterministic benchmark JSON/CSV runs audited by SHA-256 hash—full interactive traces, side-by-side videos, and hardware provenance are published at [autotunempc.com/benchmarks](https://autotunempc.com/benchmarks) and [github.com/kaiden8/autotunempc-nav2-bench](https://github.com/kaiden8/autotunempc-nav2-bench).
+
+### 0. `v1.5.0` External ROS 2 Jazzy + Clearpath Jackal Benchmark (400 Gazebo Harmonic Trials, Engine `70b0d17`)
+
+Standalone external benchmark repository: **[github.com/kaiden8/autotunempc-nav2-bench](https://github.com/kaiden8/autotunempc-nav2-bench)** (`environment=SIMULATION`, Clearpath Jackal `0.50 m/s` platform cap, `20 Hz` Nav2 `controller_server`, untouched upstream Nav2 MPPI `B=1000` and RPP baselines).
+
+#### A. 250-Trial Dynamic-Obstacle Suite (`5` moving-cylinder scenarios × `10` seeds × `5` arms, fail-fast on first contact $d_{\text{dyn}} \le 0\text{ m}$)
+
+| Tier | Controller Arm | Success (Wilson 95% CI) | Coll | T/O | Mean $S_{\text{dyn}}$ | Succeeded Time | Min $d_{\text{dyn}}$ | `acados` Mean / p95 / Max | `MINSTEP` | CPU ctrl / trk / tot |
+| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Tier 2** | **`autotunempc_cbf_tracker`** | **44/50 (88.0%, [76.2, 94.4]%)** | **2** | **4** | **`0.7693`** | `21.74 s` | **`0.239 m`** | `1.46 / 2.77 / 12.85 ms` | **`0`** | **`17.5 / 2.0 / 19.5%`** |
+| Tier 1 | `autotunempc_scan_only` | 18/50 (36.0%, [24.1, 49.9]%) | 32 | 0 | `0.3111` | `21.41 s` | `0.098 m` | `1.45 / 2.62 / 17.33 ms` | `0` | `17.2 / 0.0 / 17.2%` |
+| Tier 1 | Stock Nav2 `mppi` (`B=1000`) | 18/50 (36.0%, [24.1, 49.9]%) | 32 | 0 | `0.2991` | `22.32 s` | `0.089 m` | n/a | n/a | `19.2 / 0.0 / 19.2%` |
+| Tier 1 | Stock Nav2 `rpp` | 12/50 (24.0%, [14.3, 37.4]%) | 38 | 0 | `0.2055` | `22.27 s` | `0.069 m` | n/a | n/a | `14.8 / 0.0 / 14.8%` |
+| *Tier 3* | *`autotunempc_cbf_gt` (Sim GT Oracle)* | *47/50 (94.0%, [83.8, 97.9]%)* | *0* | *3* | *`0.8247`* | *`21.74 s`* | *`0.247 m`* | *`1.48 / 2.76 / 9.70 ms`* | *`0`* | *`17.8 / 0.0 / 17.8%`* |
+
+#### B. 150-Trial Official 50-World Static BARN Challenge Sweep (`range(0, 300, 6)` × `3` controllers)
+
+| Controller | Success | Collisions | Timeouts | Succeeded Mean / Med | All-Trial Mean / Med | Mean BARN Score | `acados` Mean / p95 / Max | `MINSTEP` | CPU |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Stock Nav2 `rpp`** *(Static Winner)* | **43 / 50 (86.0%)** | **0** | **7** | **`32.48 / 28.89 s`** | **`41.94 / 29.54 s`** | **`0.1603`** | n/a | n/a | **`11.03%`** |
+| **AutoTuneMPC (`autotunempc`)** | 42 / 50 (84.0%) | 1 | 7 | `37.21 / 33.61 s` | `45.71 / 34.01 s` | `0.1451` | `1.75 / 3.80 / 13.21 ms` | **`0`** | `13.06%` |
+| Stock Nav2 `mppi` (`B=1000`) | 39 / 50 (78.0%) | 0 | 11 | `45.14 / 42.82 s` | `57.21 / 50.19 s` | `0.1163` | n/a | n/a | `16.28%` |
+
+*Honest trade-offs: On dynamic obstacles, `autotunempc_scan_only` (`36.0%`) ties stock `mppi` (`36.0%`), showing that the `+52` percentage-point gain (`88.0%`, paired exact McNemar $p < 0.0001$) comes from the 3-layer stack coupling [`ros2/lidar_obstacle_tracker_cpp/`](ros2/lidar_obstacle_tracker_cpp/) (`2.0%` CPU) with the predictive crossing-yield shaper (`shape_crossing_yield_reference_noalloc`, active for non-Ackermann plants) and Composite-CBF filter at stock-MPPI CPU parity (`19.5%` vs `19.2%`). On static BARN worlds, stock **Nav2 RPP** wins overall completion (`43/50` vs `42/50`) and lowest CPU (`11.03%`), while AutoTuneMPC records `0` `ACADOS_MINSTEP` failures across all 400 trials (`1` static corner-clip collision on BARN World 264 and `4` collision-free occlusion timeouts in `blind_corner_emergence`).*
 
 ### 1. ROS 2 Nav2 C++20 `acados` SQP-RTI vs. MPPI / DWB / RPP (36 Ignition Gazebo Trials)
 
@@ -103,11 +127,12 @@ Open **[autotunempc.com/try](https://autotunempc.com/try)** to run **69 verified
 Download our SHA-256-verified, fixed-plant (`turtlebot4`) bench evaluation kits from **[autotunempc.com/examples](https://autotunempc.com/examples)**:
 - **Kit 1 — Bare-Metal ANSI C99 MCU Kit:** Verbatim fixed-plant `tinympc_solver.c/.h` + PlatformIO (`esp32s3`, `esp32c6`) and STM32 (`stm32l4s5`, `stm32g070`) timing harnesses (`1,984 B` SRAM, `allocs = 0`).
 - **Kit 2 — ROS 2 C++20 Edge-SBC Kit:** Core zero-alloc C++20 `acados` package + `bench_1000ticks` (`20/50/100 Hz`) + safe read-only launch remapping `/cmd_vel -> /cmd_vel_autotunempc_test` (wheels-off-ground dry-run).
-- **Kit 3 — BYO-Log Readiness Check:** Inspect a 60-second `.db3` / `.mcap` / `.csv` drive log locally for sample jitter, sign flips, and actuator lag before purchasing a custom export.
+- **Kit 3 — BYO-Log Readiness Check ([`tools/rosbag_to_sysid_csv.py`](tools/rosbag_to_sysid_csv.py)):** Convert a 60-second `.db3` / `.mcap` drive log locally (`python3 tools/rosbag_to_sysid_csv.py --bag my_teleop_bag/ --cmd /cmd_vel --odom /odom --dt 0.05 --out drive_log.csv`) and inspect sample jitter, sign flips, and actuator lag before purchasing a custom export.
+- **Apache-2.0 C++20 2D LiDAR Dynamic-Obstacle Tracker ([`ros2/lidar_obstacle_tracker_cpp/`](ros2/lidar_obstacle_tracker_cpp/)):** Drop-in Dietmayer clustering + Mahalanobis-gated Kalman `/scan` tracker (`~2.0%` single-core CPU) publishing `sensor_msgs/PointCloud2` obstacle centroids and velocity vectors for dynamic CBF + crossing-yield avoidance.
 - **4WD Skid-Steer Field Rover Pack ([`skid_steer_4wd/`](skid_steer_4wd/)):** Self-contained ROC `icr_skid_steer` SysID example JSON, Nav2 `MpcNav2Controller` YAML (online terrain adaptation + RT jitter ring buffer + `PREEMPT_RT` hooks), and `robot_localization` EKF + `skid_steer_odom_node` YAML paired with the **[Sim-to-Real Quickstart Guide](https://autotunempc.com/docs/sim-to-real-quickstart)**.
 
 ### C. Connect Your AI Coding Agent (MCP Server + x402 v2)
-AutoTuneMPC exposes a **15-tool Streamable HTTP MCP server** at `https://api.autotunempc.com/mcp` with 6 free discovery/simulation tools and penny-priced x402 v2 Base Mainnet USDC micro-utilities (`$0.02–$0.50`, `provenance_sha256` included):
+AutoTuneMPC exposes a **19-tool Streamable HTTP MCP server** at `https://api.autotunempc.com/mcp` with 8 free discovery/simulation/export tools and 11 penny-priced x402 v2 Base Mainnet USDC / `X-API-Key` tools (`$0.02–$2.00`, `provenance_sha256` included):
 
 **Claude Code:**
 ```bash
@@ -134,10 +159,10 @@ See **[autotunempc.com/llms.txt](https://autotunempc.com/llms.txt)** and **[auto
 
 | Tier | What You Get | Access |
 | :--- | :--- | :--- |
-| **Free Discovery & Verification** | `/try` (69 scenarios), `POST /v1/validate`, `POST /v1/sysid` (linear A/B), `GET /v1/presets/hardware`, `GET /v1/export/preview`, fixed-plant bench evaluation kits (`/examples`, `LICENSE-EVALUATION.txt`), and the Apache-2.0 unicycle Docker demo below | Free, no API key |
-| **Tier 1 Agent Micro-Utilities** | `POST /v1/solve` (`$0.02`), `POST /v1/safety/cbf-filter` (`$0.02`), `POST /v1/mcu/feasibility` (`$0.02`), `POST /v1/safety/trajectory-audit` (`$0.05`), `POST /v1/sysid/diagnose` (`$0.05`) | 1 solve credit (`X-API-Key`) or x402 Base USDC |
-| **Tier 2 Heavy SOTA Compute** | `POST /v1/sysid/fit` (`$0.25`), `POST /v1/sysid/residual-fit` (`$0.50`), `POST /v1/verify/sil-gauntlet` (`$0.50`), `POST /v1/autotune` (`$1.00`) | 1 autotune credit (`X-API-Key`) or x402 Base USDC |
-| **Tier 3 Commercial Codegen Exports** | Custom-plant zero-DRM C++20 `nav2_core::Controller` (`ros2_cpp_package`, with Composite-CBF + Clamped ACI + P0-12 scheduling + OOD residuals), `tinympc_c`, `tinympc_micropython`, `acados_python`, `ros2_package` (`LICENSE-COMMERCIAL.txt` bundled) | **Early Builder Pack (`$15`)** at [autotunempc.com/#pricing](https://autotunempc.com/#pricing) or `$1.50` x402 Base USDC |
+| **Free Discovery & Verification** | `/try` (69 scenarios), `POST /v1/validate`, `POST /v1/simulate`, `POST /v1/pareto/explore`, `POST /v1/sysid` (linear A/B), `GET /v1/presets/hardware`, `GET /v1/export/preview`, fixed-plant evaluation kits (`/examples` & [`autotunempc-nav2-bench`](https://github.com/kaiden8/autotunempc-nav2-bench), `LICENSE-EVALUATION.txt`), and the Apache-2.0 packages in this repo | Free, no API key |
+| **Tier 1 Agent Micro-Utilities** | `POST /v1/solve` (`$0.02`), `POST /v1/safety/cbf-filter` (`$0.02`), `POST /v1/mcu/feasibility` (`$0.02`), `POST /v1/safety/trajectory-audit` (`$0.05`), `POST /v1/sysid/diagnose` (`$0.05`) | `1 solve credit` (`X-API-Key`) or x402 Base USDC |
+| **Tier 2 Compute & Tuning** | `POST /v1/sysid/fit` (`$0.25` / **`5 solve credits`**), `POST /v1/sysid/residual-fit` (`$0.50` / **`10 solve credits`**), `POST /v1/verify/sil-gauntlet` (`$0.50` / **`10 solve credits`**), `POST /v1/autotune` (`$1.00` / **`1 autotune credit`**; `3` for `tier3_titan`, job export included) | Pack credits (`X-API-Key`) or x402 Base USDC |
+| **Tier 3 Indie R&D & Commercial Codegen Exports** | Custom-plant zero-DRM C++20 `nav2_core::Controller` (`ros2_cpp_package`, with Composite-CBF + Clamped ACI + crossing-yield shaper + online terrain adaptation + OOD residuals), `tinympc_c`, `tinympc_micropython`, `acados_python`, `ros2_package` | **`$15` Indie Pack** (`250` solve + `10` autotune credits) or **`$1.50` x402** → `LICENSE-INDIE-RD.txt` (non-commercial single-robot R&D); **`$499` Commercial License** (`5,000` solve + `100` autotune credits) → `LICENSE-COMMERCIAL.txt` (commercial fleets) |
 | **Concierge / First-Robot Setup** | Send a 60-second `.db3`/`.mcap` rosbag + URDF limits; receive a tuned, compiled C++20 Nav2 plugin or MCU solver + SIL report | Contact [support@autotunempc.com](mailto:support@autotunempc.com) |
 
 ---
@@ -161,6 +186,23 @@ python3 export_controller.py --target tinympc_c --out ./out
 python3 differential_drive.py                          # POST /v1/templates/autotune
 python3 battery_peak_shaving.py                        # POST /v1/templates/autotune
 python3 root_zone_irrigation.py                        # POST /v1/templates/autotune
+```
+
+---
+
+## Apache-2.0 C++20 2D LiDAR Dynamic-Obstacle Tracker (`ros2/lidar_obstacle_tracker_cpp/`)
+
+Lightweight C++20 ROS 2 node (~`2.0%` CPU on Jazzy/Humble) that clusters `/scan` (`sensor_msgs/LaserScan`) with Dietmayer adaptive thresholds, self-masks the robot footprint, and runs Mahalanobis-gated constant-velocity Kalman tracks publishing moving obstacle centroids and velocities as `sensor_msgs/PointCloud2` (`x, y, z, vx, vy, radius`) for `autotunempc::MpcNav2Controller`:
+
+```bash
+# Build inside any ROS 2 Humble / Jazzy colcon workspace:
+mkdir -p ~/tracker_ws/src && cp -a ros2/lidar_obstacle_tracker_cpp ~/tracker_ws/src/
+cd ~/tracker_ws && colcon build --packages-select lidar_obstacle_tracker_cpp --cmake-args -DCMAKE_BUILD_TYPE=Release
+source install/setup.bash
+
+# Launch against live or simulated /scan (remapping output topic as needed):
+ros2 run lidar_obstacle_tracker_cpp lidar_obstacle_tracker_node \
+  --ros-args -p scan_topic:=/scan -p tracks_topic:=/dynamic_obstacles/tracks -p target_frame:=odom
 ```
 
 ---
@@ -215,4 +257,4 @@ docker exec -it autotunempc-demo bash -c \
 ## Safety Notice & License
 
 - **Safety:** AutoTuneMPC is an offline tuning, simulation, and code-generation tool. A remote API is never a hardware safety loop. Exported code is provided AS-IS without warranty ([autotunempc.com/terms](https://autotunempc.com/terms)); physical robot deployment requires independent hardware E-stops, actuator limits, and wheels-off-ground HIL verification.
-- **License:** This public examples repository and `ros2/autotunempc_sample/` are licensed under the **Apache License 2.0** (see [LICENSE](LICENSE)). Fixed-plant evaluation kits downloaded from `/examples` carry `LICENSE-EVALUATION.txt` (non-commercial bench verification only); custom commercial exports from `/v1/export` bundle `LICENSE-COMMERCIAL.txt`.
+- **License:** This public examples repository (`ros2/autotunempc_sample/`, `ros2/lidar_obstacle_tracker_cpp/`, `tools/rosbag_to_sysid_csv.py`, `skid_steer_4wd/`, and all root client scripts) is licensed under the **Apache License 2.0** (see [LICENSE](LICENSE)). Fixed-plant evaluation kits downloaded from `/examples` and the fixed-plant Jackal benchmark artifact in [`autotunempc-nav2-bench`](https://github.com/kaiden8/autotunempc-nav2-bench) carry `LICENSE-EVALUATION.txt` (non-commercial bench verification & benchmark reproduction only); `$15` Indie Pack and `$1.50` x402 exports bundle `LICENSE-INDIE-RD.txt` (non-commercial single-robot R&D); `$499` Commercial License exports bundle `LICENSE-COMMERCIAL.txt` (commercial multi-robot fleets).

@@ -34,9 +34,11 @@ Do **not** fit tire scrub against raw `diff_drive_controller` wheel-encoder yaw:
 
 ### 2. Fit the 5-State ROC `icr_skid_steer` Model & Check the 3-Way Holdout Gate
 
-Run `POST https://api.autotunempc.com/v1/sysid/fit` (`$0.25` Base USDC or 1 autotune credit) or the local CLI (`pip install autotunempc-cli[rosbag]`):
+Convert the recorded bag to a uniform 20 Hz CSV with [`../tools/rosbag_to_sysid_csv.py`](../tools/rosbag_to_sysid_csv.py) (uses pure-Python `rosbags` for `.db3`/`.mcap` without needing ROS 2 sourced), then run `POST https://api.autotunempc.com/v1/sysid/fit` (`$0.25` Base USDC or `5 solve credits`) or inspect locally with the CLI (`pip install autotunempc-cli[rosbag]`):
 
 ```bash
+python3 ../tools/rosbag_to_sysid_csv.py \
+  --bag calib_bag --cmd /cmd_vel --odom /odometry/filtered --imu /imu/data --out calib_log.csv
 autotunempc inspect calib_bag --json
 ```
 
