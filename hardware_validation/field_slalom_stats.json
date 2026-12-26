@@ -1,0 +1,207 @@
+{
+  "bag_name": "blaze_field_odom_20261222_202518",
+  "bag_metadata_sha256": "9b733c6245310206696805f4faaab65ba44ad354ea2b7b563c4877c3eef00132",
+  "environment": "REAL_HARDWARE",
+  "test_description": "Static-obstacle 18 m loose-dirt slalom field test (32-lb 4WD skid-steer rover)",
+  "ros_distro": "humble",
+  "storage_identifier": "sqlite3",
+  "engine_commit": "not logged in bag",
+  "solver_backend": "acados_sqp_rti",
+  "robot_platform": {
+    "robot_name": "udoo_skid",
+    "wheelbase_m": 0.345,
+    "geometric_track_width_m": 0.39,
+    "wheel_radius_m": 0.0975,
+    "costmap_footprint_radius_m": 0.3341,
+    "mass_note": "32-lb (14.5 kg) 4WD skid-steer rover (user hardware spec; mass not in URDF inertial tags)"
+  },
+  "bag_recording": {
+    "total_bag_duration_s": 51.877,
+    "total_message_count": 60642,
+    "active_mpc_start_t_s": 3.634,
+    "active_mpc_end_t_s": 31.678,
+    "cmd_vel_zero_stop_t_s": 31.726,
+    "active_mpc_duration_s": 28.043,
+    "active_cmd_vel_duration_s": 28.041
+  },
+  "closed_loop_autonomy_proof": {
+    "cmd_vel_messages": 563,
+    "cmd_vel_nav_messages": 564,
+    "matched_pairs": 563,
+    "max_abs_v_diff_cmd_vs_nav_mps": 0.0,
+    "max_abs_w_diff_cmd_vs_nav_radps": 0.0,
+    "joy_messages_during_run": 398,
+    "joy_buttons_pressed_during_run": [],
+    "joy_max_stick_deflection": 0.0
+  },
+  "trajectory_and_goal": {
+    "frame_id": "odom",
+    "plan_goal_xy_m": [
+      17.95,
+      -0.55
+    ],
+    "plan_goal_yaw_rad": 0.0,
+    "start_pose_ekf": {
+      "x_m": 0.0,
+      "y_m": 0.0,
+      "yaw_rad": -0.0332
+    },
+    "pose_at_cmd_stop_ekf": {
+      "x_m": 17.8771,
+      "y_m": -0.5911,
+      "yaw_rad": 0.2441,
+      "euclidean_goal_error_m": 0.0837
+    },
+    "final_settled_pose_ekf": {
+      "x_m": 17.9314,
+      "y_m": -0.5776,
+      "yaw_rad": 0.2059,
+      "euclidean_goal_error_m": 0.0332
+    },
+    "net_displacement_active_m": 17.887,
+    "net_displacement_total_m": 17.941,
+    "curved_path_length_active_m": 18.661,
+    "curved_path_length_total_m": 18.735,
+    "lateral_y_range_m": [
+      -1.737,
+      0.0
+    ],
+    "wheel_odom_raw_path_length_active_m": 19.62
+  },
+  "velocity_bounds": {
+    "cmd_vel_linear_x_min_max_mps": [
+      0.0,
+      0.72
+    ],
+    "cmd_vel_angular_z_min_max_radps": [
+      -0.927,
+      0.903
+    ],
+    "ekf_linear_x_min_max_mps": [
+      -0.056,
+      0.762
+    ],
+    "ekf_angular_z_min_max_radps": [
+      -0.756,
+      0.734
+    ],
+    "wheel_odom_linear_x_min_max_mps": [
+      -0.057,
+      0.794
+    ],
+    "wheel_odom_angular_z_min_max_radps": [
+      -0.839,
+      0.859
+    ],
+    "imu_base_z_angular_min_max_radps": [
+      -1.155,
+      0.918
+    ]
+  },
+  "loose_dirt_slip_and_icr": {
+    "yaw_rate_ratio_ekf_over_wheel_turning": 0.506,
+    "effective_icr_track_width_factor_ekf": 1.976,
+    "tire_yaw_scrubbing_pct_vs_wheel_odom": 49.4,
+    "yaw_rate_ratio_imu_over_wheel": 0.4671,
+    "effective_icr_track_width_factor_imu": 2.141,
+    "tire_yaw_scrubbing_pct_imu_vs_wheel": 53.3,
+    "net_yaw_ratio_ekf_over_cmd": 0.2908,
+    "longitudinal_vx_ratio_ekf_over_wheel": 0.9525,
+    "longitudinal_wheel_slip_pct": 4.8,
+    "cumulative_delta_yaw_wheel_odom_rad": 0.7123,
+    "cumulative_delta_yaw_ekf_rad": 0.2773,
+    "imu_vs_ekf_wz_pearson_r": 0.89
+  },
+  "onboard_mpc_timing": {
+    "ticks_logged": 562,
+    "control_budget_ms": 50.0,
+    "measured_loop_dt_mean_ms": 50.0,
+    "measured_loop_rate_hz": 20.0,
+    "max_loop_jitter_ms": 1.731,
+    "solve_ms_mean": 2.296,
+    "solve_ms_median": 1.619,
+    "solve_ms_p95": 6.423,
+    "solve_ms_p99": 9.124,
+    "solve_ms_max": 11.084,
+    "total_tick_ms_mean": 3.954,
+    "total_tick_ms_p95": 8.338,
+    "total_tick_ms_max": 14.77,
+    "solver_status_nonzero_ticks": 0,
+    "fallback_count": 0,
+    "all_states_ok": true,
+    "eso_dv_min_max_mps": [
+      -0.0764,
+      0.0118
+    ]
+  },
+  "power_and_actuation": {
+    "logic_battery_v_min_mean_max": [
+      12.15,
+      12.56,
+      12.71
+    ],
+    "motor_battery_v_min_mean_max": [
+      11.95,
+      12.08,
+      12.15
+    ],
+    "front_motor_current_mean_max_a": [
+      2.6,
+      9.53
+    ],
+    "rear_motor_current_mean_max_a": [
+      2.72,
+      10.69
+    ]
+  },
+  "topic_rates_hz": {
+    "/mpc/health": 20.0,
+    "/cmd_vel": 20.01,
+    "/cmd_vel_nav": 20.04,
+    "/odometry/filtered": 30.0,
+    "/diff_drive_controller/odom": 50.01,
+    "/oakd_front/vio/odom": 30.01,
+    "/laser_odom": 25.01,
+    "/oakd_pro/imu/data": 99.94,
+    "/oakd_front/imu/data": 100.26,
+    "/local_costmap/costmap": 3.85
+  },
+  "empirical_slalom_obstacle_clusters": [
+    {
+      "cell_count": 23,
+      "center_x_m": 5.12,
+      "center_y_m": 0.16,
+      "x_min_m": 4.8,
+      "x_max_m": 5.5,
+      "y_min_m": -0.1,
+      "y_max_m": 0.5
+    },
+    {
+      "cell_count": 17,
+      "center_x_m": 9.84,
+      "center_y_m": -1.6,
+      "x_min_m": 9.7,
+      "x_max_m": 10.1,
+      "y_min_m": -1.8,
+      "y_max_m": -1.4
+    },
+    {
+      "cell_count": 10,
+      "center_x_m": 14.43,
+      "center_y_m": 0.56,
+      "x_min_m": 14.3,
+      "x_max_m": 14.6,
+      "y_min_m": 0.4,
+      "y_max_m": 0.7
+    },
+    {
+      "cell_count": 28,
+      "center_x_m": 15.14,
+      "center_y_m": -0.55,
+      "x_min_m": 14.7,
+      "x_max_m": 15.5,
+      "y_min_m": -0.8,
+      "y_max_m": -0.1
+    }
+  ]
+}
