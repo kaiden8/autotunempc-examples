@@ -2,8 +2,8 @@
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
   <name>lidar_obstacle_tracker_cpp</name>
-  <version>1.5.0</version>
-  <description>Lightweight C++20 2D LiDAR dynamic-obstacle tracker publishing sensor_msgs/PointCloud2.</description>
+  <version>1.6.0</version>
+  <description>C++17 2D LiDAR dynamic-obstacle tracker with full 3D TF, IMM tracking, and /scan_static.</description>
   <maintainer email="support@autotunempc.com">AutoTuneMPC Contributors</maintainer>
   <license>Apache-2.0</license>
 
@@ -13,6 +13,7 @@
   <depend>sensor_msgs</depend>
   <depend>geometry_msgs</depend>
   <depend>tf2_ros</depend>
+  <depend>nav_msgs</depend>
 
   <export>
     <build_type>ament_cmake</build_type>

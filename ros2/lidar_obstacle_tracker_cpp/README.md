@@ -1,14 +1,19 @@
-# `lidar_obstacle_tracker_cpp` (Apache-2.0)
+# `lidar_obstacle_tracker_cpp`
 
-Zero-dependency C++20 ROS 2 node (`~2.0%` mean CPU) that tracks moving obstacles directly from a 2D `sensor_msgs/LaserScan` using Dietmayer breakpoint clustering, front-arc radius correction, exact Kuhn-Munkres (Hungarian) assignment, and a 4D constant-velocity Kalman filter.
+C++17 2D LiDAR tracker. The ROS-free core lives in `LidarObstacleTrackerCore`. The ROS 2 node is a thin wrapper around that core.
 
-- **License:** Apache-2.0 (free for commercial and non-commercial use on any Nav2 stack).
-- **Inputs:** `/scan` (`sensor_msgs/LaserScan`) + TF (`odom` ← `base_link`).
-- **Output:** `/mpc/dynamic_obstacles` (`sensor_msgs/PointCloud2` with fields `x, y, z, radius, vx, vy` in `odom`).
+- **Inputs:** `/scan` (`sensor_msgs/LaserScan`), TF (`odom` ← `base_link`, `base_link` ← `laser_link`), and `/odometry/filtered` twist for optional scan deskew.
+- **Outputs:** `/mpc/dynamic_obstacles` (`sensor_msgs/PointCloud2` with fields `x, y, z, radius, vx, vy` in `odom`) and `/scan_static` (`sensor_msgs/LaserScan` with moving-track rays set to `inf`).
+- **Parameters:** `self_mask_x`, `self_mask_y`, `enable_scan_deskew`, `move_prob_thresh`, `leg_merge_dist_m`, `static_mask_pad_m`.
 
-## Running Dynamic Avoidance on Your Own Robot
+The core applies the full 3D quaternion rotation, so a 180 deg LiDAR roll is preserved. Tracking uses a 2-mode IMM (static + constant velocity), Hungarian assignment, and leg-pair merging.
 
-This tracker works standalone with any custom Nav2 consumer. If you want to pair it with a deterministic, zero-allocation `acados` NMPC + Composite-CBF Nav2 controller tailored to your chassis (wheelbase, actuator lag, slip, and speed limits) rather than the fixed `0.50 m/s` Jackal benchmark export:
+Standalone build (no ROS required):
 
-1. Record a 60-second manual rosbag and convert it via `tools/rosbag_to_sysid_csv.py` in [`autotunempc-examples`](https://github.com/kaiden8/autotunempc-examples).
-2. Test constraints and tuning in the no-login workbench at https://autotunempc.com/try, or export a custom C++20 Nav2 plugin (with full source, zero DRM) at https://autotunempc.com/benchmarks.
+```bash
+cmake -S . -B build_standalone -DCMAKE_BUILD_TYPE=Release
+cmake --build build_standalone -j
+./build_standalone/test_tracker_core
+```
+
+The controller still consumes only moving tracks on `/mpc/dynamic_obstacles`. Stopped obstacles remain in `/scan_static`.
