@@ -149,8 +149,17 @@ void LidarObstacleTrackerCore::reset() {
 void LidarObstacleTrackerCore::combine(ImmTrack& tr) {
   tr.x = tr.mu[0] * tr.xs[0] + tr.mu[1] * tr.xc[0];
   tr.y = tr.mu[0] * tr.xs[1] + tr.mu[1] * tr.xc[1];
-  tr.vx = tr.mu[1] * tr.xc[2];
-  tr.vy = tr.mu[1] * tr.xc[3];
+  // Static-mode velocity is identically zero, so the IMM mixture is mu[1] * v_cv.
+  // A walker with mu[1] ~= 0.88 then reads 12% slow. Once the moving mode is the
+  // majority, publish the CV-mode velocity. Below that, keep the mixture so a
+  // static residual does not become a published speed.
+  if (tr.mu[1] >= 0.50) {
+    tr.vx = tr.xc[2];
+    tr.vy = tr.xc[3];
+  } else {
+    tr.vx = tr.mu[1] * tr.xc[2];
+    tr.vy = tr.mu[1] * tr.xc[3];
+  }
 }
 
 void LidarObstacleTrackerCore::imm_predict(ImmTrack& tr, double dt) {
@@ -696,13 +705,11 @@ void LidarObstacleTrackerCore::mask_static_scan(
   if (out.static_ranges.size() != scan.n) {
     out.static_ranges.assign(scan.ranges, scan.ranges + scan.n);
   }
-  std::vector<const ImmTrack*> movers;
-  for (const auto& tr : tracks_) {
-    if (!tr.confirmed) continue;
-    const double spd = std::hypot(tr.vx, tr.vy);
-    const double disp = net_disp(tr, kDispWindowS);
-    if (tr.mu[1] >= params_.mask_p_moving && spd >= params_.mask_speed_mps &&
-        disp >= params_.min_publish_disp_m) {
+  // Erase only movers that go out on /mpc/dynamic_obstacles in this frame. Everyone else has to stay visible to the
+  // costmap, or they would be missing from both topics.
+  std::vector<const PublishedTrack*> movers;
+  for (const auto& tr : out.published) {
+    if (tr.p_moving >= params_.mask_p_moving && tr.speed >= params_.mask_speed_mps) {
       movers.push_back(&tr);
     }
   }
@@ -736,7 +743,7 @@ void LidarObstacleTrackerCore::mask_static_scan(
     }
     double po[3];
     apply(T, pb[0], pb[1], pb[2], po);
-    for (const ImmTrack* tr : movers) {
+    for (const PublishedTrack* tr : movers) {
       const double rad = tr->radius + params_.static_mask_pad_m;
       if (std::hypot(po[0] - tr->x, po[1] - tr->y) <= rad) {
         out.static_ranges[i] = std::numeric_limits<float>::infinity();

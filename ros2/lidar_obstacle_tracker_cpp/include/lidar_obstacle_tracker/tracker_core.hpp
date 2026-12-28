@@ -49,7 +49,7 @@ struct TrackerParams {
   double static_mask_pad_m{0.25};
   double mask_p_moving{0.60};
   double mask_speed_mps{0.25};
-  double max_pub_speed{1.2};
+  double max_pub_speed{2.4};
   int confirm_hits{3};
   double confirm_min_chord{0.15};
   int max_misses{5};

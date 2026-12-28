@@ -1,0 +1,1 @@
+/usr/bin/c++ -fPIC -O3 -DNDEBUG -shared -Wl,-soname,liblidar_obstacle_tracker_core.so -o liblidar_obstacle_tracker_core.so CMakeFiles/lidar_obstacle_tracker_core.dir/src/tracker_core.cpp.o CMakeFiles/lidar_obstacle_tracker_core.dir/src/tracker_c_api.cpp.o 

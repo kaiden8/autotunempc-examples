@@ -296,6 +296,123 @@ int main() {
     CHECK(finite_after_stop > 0, "stopped human rays restored in scan_static");
   }
 
+  // 7) Nobody disappears: rays are masked only for a mover that is published in the same frame. Covers the first
+  // frames of a new track and more movers than max_publish.
+  for (const std::size_t max_publish : {std::size_t{8}, std::size_t{1}}) {
+    TrackerParams p;
+    p.enable_scan_deskew = false;
+    p.max_publish = max_publish;
+    LidarObstacleTrackerCore core(p);
+    core.set_base_from_laser(laser_extrinsic_rolled());
+    Twist2 tw;
+    int invisible = 0;
+    int masked_frames = 0;
+    for (int k = 0; k < 40; ++k) {
+      const std::vector<Disk> world{{1.4 + 0.05 * k, 1.10, 0.14}, {3.6 - 0.045 * k, -1.30, 0.14}};
+      const Transform3 pose = yaw_pose(0, 0, 0);
+      std::vector<float> ranges(static_cast<std::size_t>(n));
+      raycast_disks(world, pose, laser_extrinsic_rolled(), ranges, angle_min, angle_inc);
+      ScanInput scan;
+      scan.ranges = ranges.data();
+      scan.n = ranges.size();
+      scan.angle_min = angle_min;
+      scan.angle_increment = angle_inc;
+      scan.range_min = 0.08;
+      scan.range_max = 25.0;
+      scan.stamp_s = 0.04 * k;
+      const auto out = core.process(scan, pose, tw);
+      const Transform3 odom_from_laser = lidar_tracker::multiply(pose, laser_extrinsic_rolled());
+      bool any_masked = false;
+      for (int i = 0; i < n; ++i) {
+        const float r = ranges[static_cast<std::size_t>(i)];
+        if (!std::isfinite(r) || std::isfinite(out.static_ranges[static_cast<std::size_t>(i)])) continue;
+        any_masked = true;
+        const double ang = angle_min + i * angle_inc;
+        double hit[3];
+        apply(odom_from_laser, r * std::cos(ang), r * std::sin(ang), 0.0, hit);
+        bool reported = false;
+        for (const auto& tr : out.published) {
+          reported = reported || std::hypot(tr.x - hit[0], tr.y - hit[1]) < 0.80;
+        }
+        if (!reported) ++invisible;
+      }
+      masked_frames += any_masked ? 1 : 0;
+    }
+    CHECK(masked_frames > 10, "movers are masked in scan_static");
+    CHECK(invisible == 0, "a masked mover is always published");
+  }
+
+  // 8) No-return rays (0.0 on this LiDAR), inf and NaN pass through /scan_static unchanged.
+  {
+    LidarObstacleTrackerCore core;
+    core.set_base_from_laser(laser_extrinsic_rolled());
+    std::vector<float> ranges(static_cast<std::size_t>(n), 0.0f);
+    ranges[10] = std::numeric_limits<float>::infinity();
+    ranges[11] = std::numeric_limits<float>::quiet_NaN();
+    ranges[12] = 24.0f;
+    ScanInput scan;
+    scan.ranges = ranges.data();
+    scan.n = ranges.size();
+    scan.angle_min = angle_min;
+    scan.angle_increment = angle_inc;
+    scan.range_min = 0.08;
+    scan.range_max = 25.0;
+    const auto out = core.process(scan, yaw_pose(0, 0, 0), Twist2{});
+    CHECK(out.static_ranges.size() == ranges.size(), "scan_static keeps the ray count");
+    CHECK(out.static_ranges[0] == 0.0f && std::isinf(out.static_ranges[10]) && std::isnan(out.static_ranges[11]) &&
+              out.static_ranges[12] == 24.0f,
+          "scan_static leaves no-return and far rays alone");
+    CHECK(out.published.empty() && out.all_confirmed.empty(), "no-return rays make no tracks");
+  }
+
+  // 9) Walking-speed estimate: a 1.0 m/s disk must not read 10-14% slow, and a
+  // 1.8 m/s disk must not be clamped to the old 1.2 m/s pedestrian cap.
+  {
+    auto run_walker = [&](double speed, double& mean_pub, double& peak_pub) {
+      TrackerParams p;
+      p.enable_scan_deskew = false;
+      LidarObstacleTrackerCore core(p);
+      core.set_base_from_laser(laser_extrinsic_rolled());
+      Twist2 tw;
+      double sum = 0.0;
+      int n_samp = 0;
+      peak_pub = 0.0;
+      int first = -1;
+      for (int k = 0; k < 80; ++k) {
+        const double x = 4.4 - speed * 0.04 * k;
+        if (x < 0.8) break;
+        std::vector<Disk> world{{x, 0.80, 0.14}};
+        const Transform3 pose = yaw_pose(0, 0, 0);
+        std::vector<float> ranges(static_cast<std::size_t>(n));
+        raycast_disks(world, pose, laser_extrinsic_rolled(), ranges, angle_min, angle_inc);
+        ScanInput scan;
+        scan.ranges = ranges.data();
+        scan.n = ranges.size();
+        scan.angle_min = angle_min;
+        scan.angle_increment = angle_inc;
+        scan.range_min = 0.08;
+        scan.range_max = 25.0;
+        scan.stamp_s = 0.04 * k;
+        const auto out = core.process(scan, pose, tw);
+        if (out.published.empty()) continue;
+        if (first < 0) first = k;
+        peak_pub = std::max(peak_pub, out.published[0].speed);
+        if (k > first + 8) {
+          sum += out.published[0].speed;
+          ++n_samp;
+        }
+      }
+      mean_pub = (n_samp > 0) ? (sum / n_samp) : 0.0;
+    };
+    double mean_walk = 0.0, peak_walk = 0.0;
+    run_walker(1.0, mean_walk, peak_walk);
+    CHECK(mean_walk > 0.92 && mean_walk < 1.08, "1.0 m/s walker published within 8%");
+    double mean_brisk = 0.0, peak_brisk = 0.0;
+    run_walker(1.8, mean_brisk, peak_brisk);
+    CHECK(mean_brisk > 1.50, "1.8 m/s walker is not clamped to 1.2 m/s");
+    CHECK(peak_brisk <= 2.4 + 1e-9, "published speed stays inside the 2.4 m/s cap");
+  }
+
   if (g_fails) {
     std::fprintf(stderr, "%d checks failed\n", g_fails);
     return 1;
