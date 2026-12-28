@@ -1,4 +1,0 @@
-/home/victoria/autotunempc-examples/ros2/lidar_obstacle_tracker_cpp/build_standalone/CMakeFiles/lidar_obstacle_tracker_core.dir
-/home/victoria/autotunempc-examples/ros2/lidar_obstacle_tracker_cpp/build_standalone/CMakeFiles/test_tracker_core.dir
-/home/victoria/autotunempc-examples/ros2/lidar_obstacle_tracker_cpp/build_standalone/CMakeFiles/edit_cache.dir
-/home/victoria/autotunempc-examples/ros2/lidar_obstacle_tracker_cpp/build_standalone/CMakeFiles/rebuild_cache.dir
